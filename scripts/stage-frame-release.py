@@ -15,7 +15,7 @@ import time
 
 FILES = ('frame-finger-settings-beta', 'driver_frame_finger_standalone.so', 'frame-release-dashboard',
          'LICENSE', 'OPENVR-LICENSE', 'frame-finger-beta-agent.py',
-         'frame-standalone-session.py', 'launch-frame-release.py', 'stage-frame-release.py', 'reference.py')
+         'frame-standalone-session.py', 'launch-frame-release.py', 'stage-frame-release.py', 'reference.py', 'app-icon.png')
 
 
 def run_command(args, **kwargs):
@@ -101,7 +101,7 @@ def dashboard(root, release, action):
                    env=dict(os.environ, LD_LIBRARY_PATH='/opt/steamvr/bin/linuxarm64'))
 
 
-def prepare_dashboard(root):
+def prepare_dashboard(root, release=None):
     launcher = root / 'dashboard-launch'
     launcher.write_text("""#!/bin/sh
 set -eu
@@ -113,6 +113,7 @@ exec python3 -c 'import json,os,re; v=json.load(open("selection.json"))["current
         'source': 'builtin', 'applications': [{
             'app_key': 'frame.finger.correction.release', 'launch_type': 'binary',
             'binary_path_linux_arm': str(launcher), 'is_dashboard_overlay': True,
+            'image_path': str(root / 'releases' / release / 'app-icon.png') if release else str(root / 'visual-assets' / 'app-icon.png'),
             'strings': {'en_us': {'name': 'Frame Finger Tuning'}, 'zh_cn': {'name': 'Frame 指尖调校'}},
         }],
     }))
@@ -221,7 +222,7 @@ def main():
                     manifest = json.loads(manifest_path.read_text())
                     identity = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
                     files = set(manifest) | {'payload.json'}
-                    if (identity != directory.name or set(manifest) not in (set(FILES), set(FILES)-{'reference.py'}, set(FILES)-{'reference.py','frame-release-dashboard'}, set(FILES)-{'reference.py','frame-release-dashboard','stage-frame-release.py'})
+                    if (identity != directory.name or set(manifest) not in (set(FILES), set(FILES)-{'app-icon.png'}, set(FILES)-{'reference.py'}, set(FILES)-{'reference.py','frame-release-dashboard'}, set(FILES)-{'reference.py','frame-release-dashboard','stage-frame-release.py'})
                             or {p.name for p in directory.iterdir()} != files
                             or any((directory / n).is_symlink() or not (directory / n).is_file()
                                    or digest(directory / n) != h for n, h in manifest.items())):
@@ -318,7 +319,7 @@ def main():
                 selection_changed = True
             if args.dashboard:
                 dashboard_started = True
-                prepare_dashboard(root)
+                prepare_dashboard(root, release)
                 dashboard(root, release, 'register')
                 install_desktop(desktop, launcher_path)
         except Exception as error:

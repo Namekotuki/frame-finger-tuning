@@ -516,6 +516,24 @@ impl Connection {
             fingerprint: fp,
         })
     }
+    // Connect only far enough to verify the host fingerprint. No password
+    // is sent; the UI asks for it afterwards when none is saved.
+    async fn probe(ip: Ipv4Addr, pin: Option<String>) -> Result<()> {
+        let fingerprint = Arc::new(OnceLock::new());
+        let rejected = Arc::new(OnceLock::new());
+        let handler = Host { ip, pin, fingerprint: fingerprint.clone(), rejected: rejected.clone() };
+        let socket = tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect((ip, 22)))
+            .await.map_err(|_| CONNECT)?.map_err(|_| CONNECT)?;
+        let _ = socket.set_nodelay(true);
+        let config = client::Config { inactivity_timeout: Some(Duration::from_secs(30)), ..Default::default() };
+        let session = tokio::time::timeout(Duration::from_secs(30),
+            client::connect_stream(Arc::new(config), socket, handler))
+            .await.map_err(|_| TIMEOUT)?
+            .map_err(|_| if rejected.get().is_some() { TRUST } else { CONNECT })?;
+        if fingerprint.get().is_none() { return Err(TRUST); }
+        drop(session);
+        Ok(())
+    }
     async fn request(&self, command: String, input: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         tokio::time::timeout(Duration::from_secs(450), async {
             let mut channel = self
@@ -836,6 +854,11 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     let name = credentials::target(USER, ip);
     let saved = credentials::load(&name).map_err(|_| VAULT)?;
     let pin = saved.as_ref().map(|v| v.fingerprint.clone());
+    if action == "probe" {
+        step(tx, "正在连接头显并校验指纹…");
+        Connection::probe(ip, pin).await?;
+        return Ok("已连接头显。");
+    }
     let typed = !login.pw.is_empty();
     if !typed && login.use_saved {
         login.pw = saved.ok_or("请输入头显 SSH 密码。")?.password;
@@ -946,6 +969,8 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     let op = match action {
         "frame_install" => "install",
         "frame_remove" => "uninstall",
+        "frame_disable" => "disable",
+        "frame_enable" => "enable",
         a => a,
     };
     if !approved && before["stream"] == true && !matches!(action, "uninstall" | "frame_remove") {
@@ -996,14 +1021,12 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         return Ok("头显已更新，电脑驱动与配对无需更改。");
     }
     if !both {
-        return Ok(if op == "uninstall" {
-            if retained {
-                "已卸载头显驱动，保留校准。"
-            } else {
-                "头显清理完成。"
-            }
-        } else {
-            "头显安装完成。"
+        return Ok(match op {
+            "uninstall" if retained => "已卸载头显驱动，保留校准。",
+            "uninstall" => "头显清理完成。",
+            "disable" => "头显驱动已禁用。",
+            "enable" => "头显驱动已启用。",
+            _ => "头显安装完成。",
         });
     }
     match action {

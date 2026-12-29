@@ -20,6 +20,7 @@ files = {
         'stage-frame-release.py', 'reference.py')},
     'LICENSE': root / 'LICENSE',
     'OPENVR-LICENSE': root / 'third_party/openvr-driver/LICENSE',
+    'app-icon.png': root / 'assets/app-icon.png',
 }
 payload = {name: path.read_bytes() for name, path in files.items()}
 for name in tuple(files)[:3]:
@@ -41,6 +42,7 @@ models=/opt/steamvr/drivers/frame_controller/resources/rendermodels
 for option in "$@"; do
     if [ "$option" = --dashboard ]; then
         install -D -m 644 ./hands-icon.png "$assets/hands-icon.png"
+        install -D -m 644 ./app-icon.png "$assets/app-icon.png"
         if [ -d "$models" ] && { [ ! -f "$assets/left.png" ] || [ ! -f "$assets/right.png" ]; }; then
             python3 ./render-frame-controller.py "$assets" || printf '%s\n' "Controller illustrations are unavailable."
         fi
