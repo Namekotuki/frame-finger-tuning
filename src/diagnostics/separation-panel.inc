@@ -24,7 +24,7 @@ if(!onlyMeters){
             guide::box(cr,x+24,y+36,400,14,6,.16,.22,.28);
             double w=400*pairCfg[side].leak[j]/600.;
             if(w>0)guide::box(cr,x+24,y+36,w,14,6,.33,.88,.64);
-            buttons.push_back({x+24,y+28,400,30,740+side*2+j,""});
+            buttons.push_back({double(x+24),double(y+28),400,30,740+side*2+j,""});
             guide::action(cr,buttons,770+side*2+j,x+440,y+24,100,40,std::to_string(pairCfg[side].leak[j]/10)+"%");
         }
     }

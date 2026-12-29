@@ -417,9 +417,8 @@ int main(int argc,char** argv){
     int confirmDialog=0; // 1 close settings, 2 quit app
     std::array<std::array<bool,2>,2> calibDone{};
     int learnSide=-1,fullSide=-1;
-    std::array<std::array<int,2>,2> measuredLeak{{-1,-1},{-1,-1}};
+    std::array<std::array<int,2>,2> measuredLeak{{{-1,-1},{-1,-1}}};
     int dragMarker=-1; // row*2 + (0 deadzone, 1 max)
-    int dragLeak=-1;   // side*2 + j
     int keyboardTarget=-1; // marker row*2+kind, or 100+side*2+j leak
     std::string keyboardText;
     panel::Confirmation exitMenu;
@@ -1018,17 +1017,17 @@ int main(int argc,char** argv){
                     const int row=keyboardTarget/2,kind=keyboardTarget%2;
                     const int cur=int(std::lround((kind?profile.fingers[row].fullTouch:profile.fingers[row].threshold)*100));
                     overlay->ShowKeyboardForOverlay(cleanup.main,vr::k_EGamepadTextInputModeNormal,
-                        vr::k_EGamepadTextInputLineModeSingleLine,
+                        vr::k_EGamepadTextInputLineModeSingleLine,0,
                         kind?"Max % (10-100)":"Deadzone % (0-90)",3,
-                        std::to_string(cur).c_str(),true,0);
+                        std::to_string(cur).c_str(),0);
                     dirty=true;break;
                 }
                 if(action>=770&&action<=773){
                     keyboardTarget=100+(action-770);keyboardText.clear();
                     const int side=(action-770)/2,j=(action-770)%2;
                     overlay->ShowKeyboardForOverlay(cleanup.main,vr::k_EGamepadTextInputModeNormal,
-                        vr::k_EGamepadTextInputLineModeSingleLine,"Leak % (0-60)",2,
-                        std::to_string(pairCfg[side].leak[j]/10).c_str(),true,0);
+                        vr::k_EGamepadTextInputLineModeSingleLine,0,"Leak % (0-60)",2,
+                        std::to_string(pairCfg[side].leak[j]/10).c_str(),0);
                     dirty=true;break;
                 }
                 if(action==830||action==831){
