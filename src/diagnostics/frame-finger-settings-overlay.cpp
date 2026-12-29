@@ -129,10 +129,6 @@ bool saveLanguage(const std::string& path,const char* code){
 }
 struct Button {double x,y,w,h;int action;std::string label;};
 #include "guide.hpp"
-void text(cairo_t* cr,double x,double y,double size,const std::string& label,
-          double red=.94,double green=.96,double blue=1.){
-    cairo_set_source_rgb(cr,red,green,blue);cairo_set_font_size(cr,size);cairo_move_to(cr,x,y);cairo_show_text(cr,localized(label).c_str());
-}
 vr::EVROverlayError submitIcon(vr::IVROverlay& overlay,vr::VROverlayHandle_t handle){
     constexpr int size=160;
     auto* surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,size,size);
