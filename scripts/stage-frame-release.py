@@ -17,6 +17,15 @@ FILES = ('frame-finger-settings-beta', 'driver_frame_finger_standalone.so', 'fra
          'LICENSE', 'OPENVR-LICENSE', 'frame-finger-beta-agent.py',
          'frame-standalone-session.py', 'launch-frame-release.py', 'stage-frame-release.py', 'reference.py', 'app-icon.png')
 
+# Manifests of every owned generation: older releases predate reference.py,
+# then frame-release-dashboard, then stage-frame-release.py, and each of those
+# generations may or may not carry app-icon.png.
+OWNED_MANIFESTS = tuple(
+    set(FILES) - missing - icon
+    for missing in (set(), {'reference.py'}, {'reference.py', 'frame-release-dashboard'},
+                    {'reference.py', 'frame-release-dashboard', 'stage-frame-release.py'})
+    for icon in (set(), {'app-icon.png'}))
+
 
 def run_command(args, **kwargs):
     tool = Path(args[0]).name
@@ -222,7 +231,7 @@ def main():
                     manifest = json.loads(manifest_path.read_text())
                     identity = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
                     files = set(manifest) | {'payload.json'}
-                    if (identity != directory.name or set(manifest) not in (set(FILES), set(FILES)-{'app-icon.png'}, set(FILES)-{'reference.py'}, set(FILES)-{'reference.py','frame-release-dashboard'}, set(FILES)-{'reference.py','frame-release-dashboard','stage-frame-release.py'})
+                    if (identity != directory.name or set(manifest) not in OWNED_MANIFESTS
                             or {p.name for p in directory.iterdir()} != files
                             or any((directory / n).is_symlink() or not (directory / n).is_file()
                                    or digest(directory / n) != h for n, h in manifest.items())):

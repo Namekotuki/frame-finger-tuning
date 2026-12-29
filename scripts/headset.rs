@@ -23,8 +23,8 @@ pub const USER: &str = "steamos";
 pub const GUIDE: &str = "https://partner.steamgames.com/doc/steamhardware/steamframe/setup";
 pub const INVALID: &str = "请填写头显的局域网 IPv4 地址。";
 pub(super) const CONNECT: &str = "无法连接头显。请检查 IP、网络和头显 SSH 设置。";
-const AUTH: &str = "登录失败。请检查头显用户密码，或重新输入后再试。";
-const TRUST: &str = "主机指纹不匹配或未获确认，已停止登录。";
+pub(super) const AUTH: &str = "登录失败。请检查头显用户密码，或重新输入后再试。";
+pub(super) const TRUST: &str = "主机指纹不匹配或未获确认，已停止登录。";
 const PC: &str = "未能读取 SteamVR 安装路径或配置，请确认电脑已安装并初始化 SteamVR。";
 const REMOTE: &str = "头显操作失败，请检查 SSH 和 SteamVR 状态。";
 const TIMEOUT: &str = "等待头显响应超时，请先查询安装状态。";
@@ -36,6 +36,9 @@ const MANAGER: &str = include_str!("manage-head.py");
 type Result<T> = std::result::Result<T, &'static str>;
 pub enum Event {
     Step(&'static str),
+    // Host fingerprint the user (or a saved pin) just verified for this
+    // address, so the following login can pin it instead of asking again.
+    Fingerprint(String),
     Version(String, bool),
     Runtime(String, String),
     Detail(String),
@@ -518,7 +521,7 @@ impl Connection {
     }
     // Connect only far enough to verify the host fingerprint. No password
     // is sent; the UI asks for it afterwards when none is saved.
-    async fn probe(ip: Ipv4Addr, pin: Option<String>) -> Result<()> {
+    async fn probe(ip: Ipv4Addr, pin: Option<String>) -> Result<String> {
         let fingerprint = Arc::new(OnceLock::new());
         let rejected = Arc::new(OnceLock::new());
         let handler = Host { ip, pin, fingerprint: fingerprint.clone(), rejected: rejected.clone() };
@@ -530,9 +533,9 @@ impl Connection {
             client::connect_stream(Arc::new(config), socket, handler))
             .await.map_err(|_| TIMEOUT)?
             .map_err(|_| if rejected.get().is_some() { TRUST } else { CONNECT })?;
-        if fingerprint.get().is_none() { return Err(TRUST); }
+        let verified = fingerprint.get().cloned().ok_or(TRUST)?;
         drop(session);
-        Ok(())
+        Ok(verified)
     }
     async fn request(&self, command: String, input: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         tokio::time::timeout(Duration::from_secs(450), async {
@@ -814,6 +817,9 @@ pub struct Login {
     pub pw: Secret,
     pub save: bool,
     pub use_saved: bool,
+    // Fingerprint verified by an earlier probe in this session. When set it
+    // pins the login, so first-connection confirmation happens only once.
+    pub verified_fingerprint: Option<String>,
 }
 pub fn run(action: &str, login: Login, tx: &Sender<Event>) -> Result<&'static str> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -822,7 +828,7 @@ pub fn run(action: &str, login: Login, tx: &Sender<Event>) -> Result<&'static st
         .map_err(|_| CONNECT)?;
     runtime.block_on(work(action, login, tx))
 }
-const CANCELLED: &str = "已取消，设备设置未变更。";
+pub(super) const CANCELLED: &str = "已取消，设备设置未变更。";
 fn confirm_install(
     installing: bool,
     current: bool,
@@ -853,10 +859,14 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     let ip = login.ip;
     let name = credentials::target(USER, ip);
     let saved = credentials::load(&name).map_err(|_| VAULT)?;
-    let pin = saved.as_ref().map(|v| v.fingerprint.clone());
+    let pin = login
+        .verified_fingerprint
+        .clone()
+        .or_else(|| saved.as_ref().map(|v| v.fingerprint.clone()));
     if action == "probe" {
         step(tx, "正在连接头显并校验指纹…");
-        Connection::probe(ip, pin).await?;
+        let verified = Connection::probe(ip, pin).await?;
+        let _ = tx.send(Event::Fingerprint(verified));
         return Ok("已连接头显。");
     }
     let typed = !login.pw.is_empty();
@@ -865,6 +875,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     }
     step(tx, "正在连接头显并校验指纹…");
     let connection = Connection::login(ip, pin, &login.pw, tx).await?;
+    let _ = tx.send(Event::Fingerprint(connection.fingerprint.clone()));
     let installing = matches!(action, "install" | "frame_install");
     step(tx, "正在检查头显安装和串流状态…");
     let before = connection
@@ -1310,6 +1321,7 @@ mod tests {
                 pw: Zeroizing::new(pw.trim_end_matches(['\r', '\n']).into()),
                 save: false,
                 use_saved: false,
+                verified_fingerprint: None,
             },
             &tx,
         );

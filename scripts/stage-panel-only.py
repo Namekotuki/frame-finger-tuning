@@ -17,10 +17,12 @@ def main():
                 parser.error('Panel-only update requires an installed release and dashboard mode')
             previous = releases / current
             files_unchanged = all(
-                digest(destination / name) == digest(previous / name)
+                (previous / name).is_file()
+                and digest(destination / name) == digest(previous / name)
                 for name in FILES if name not in ('frame-finger-settings-beta', 'stage-frame-release.py')
             )
-            old_installer = (previous / 'stage-frame-release.py').read_text(encoding='utf-8')
+            old_installer_path = previous / 'stage-frame-release.py'
+            old_installer = old_installer_path.read_text(encoding='utf-8') if old_installer_path.is_file() else ''
             line_break = chr(92) + 'n'
             renamed_installer = old_installer.replace(
                 'Name=Frame Finger Correction' + line_break,
@@ -33,7 +35,7 @@ def main():
                 (destination / 'stage-frame-release.py').read_text(encoding='utf-8') in (old_installer, renamed_installer)
             )
             driver = root / 'frame_finger_correction/bin/linuxarm64/driver_frame_finger_correction.so'
-            if not files_unchanged or digest(driver) != digest(destination / 'driver_frame_finger_standalone.so'):
+            if not files_unchanged or not driver.is_file() or digest(driver) != digest(destination / 'driver_frame_finger_standalone.so'):
                 parser.error('Panel-only update requires identical driver and companion files')
 """
     if text.count(old) != 1:

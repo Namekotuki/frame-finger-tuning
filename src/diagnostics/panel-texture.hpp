@@ -50,7 +50,7 @@ public:
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width_,height_,0,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
         return texture_&&glGetError()==GL_NO_ERROR;
     }
-    bool update(cairo_surface_t* frame,bool metersOnly=false,bool quick=false){
+    bool update(cairo_surface_t* frame,bool metersOnly=false,bool quick=false,bool pair=false){
         cairo_surface_flush(frame);
         const auto* source=cairo_image_surface_get_data(frame);
         const auto stride=cairo_image_surface_get_stride(frame);
@@ -60,16 +60,18 @@ public:
                 std::memcpy(pixels_.data()+(h-1-row)*w*4,source+(y+row)*stride+x*4,w*4);
             glTexSubImage2D(GL_TEXTURE_2D,0,x,height_-y-h,w,h,GL_BGRA,GL_UNSIGNED_BYTE,pixels_.data());
         };
-        if(metersOnly&&quick&&width_==1200)upload(26,527,1148,330);
+        if(metersOnly&&quick&&width_==1200)upload(26,140,1148,330);
+        else if(metersOnly&&pair&&width_==1200&&height_>=1170)upload(24,960,1152,210);
         else if(metersOnly&&width_==1200&&height_>=1040){
             for(int side=0;side<2;++side){
                 const int x=16+side*590;
                 upload(x+112,111,463,35);
                 for(int j=0;j<6;++j){
                     const int y=live_meter::rowTop(j);
-                    upload(x+214,y+13,358,41);
+                    upload(x+212,y+13,362,41);
                 }
-                for(int j=0;j<4;++j)upload(x+6,245+j*100,110,52);
+                for(int j=0;j<3;++j)upload(x+6,248+j*100,112,52);
+                upload(x+6,545,112,52);
             }
         }else upload(0,0,width_,height_);
         glFlush();

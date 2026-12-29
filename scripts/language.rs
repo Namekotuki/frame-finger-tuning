@@ -28,13 +28,6 @@ pub fn set(next: &str) -> std::io::Result<()> {
     init(next);
     Ok(())
 }
-pub fn cycle() -> std::io::Result<()> {
-    set(match code() {
-        "zh" => "en",
-        "en" => "ja",
-        _ => "zh",
-    })
-}
 pub fn tr(s: &str) -> &str {
     let lang = LANG.load(Relaxed);
     if lang == 0 {
@@ -412,6 +405,13 @@ pub fn tr(s: &str) -> &str {
 "在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。"=>["In Quick setup on the SteamVR dashboard, record the open hand, then the grip.","SteamVRダッシュボードの「簡単設定」で、開いた状態を記録してから、握った状態を記録してください。"],
 "2.  在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。"=>["2. In Quick setup on the SteamVR dashboard, record the open hand, then the grip.","2. SteamVRダッシュボードの「簡単設定」で、開いた状態を記録してから、握った状態を記録してください。"],
 "已注册"=>["Registered","登録済み"],
+"保存的密码可能已失效，请输入新密码，或删除保存的凭据。"=>["The saved password may no longer work. Enter a new password, or delete the saved login.","保存済みパスワードが使えなくなっている可能性があります。新しいパスワードを入力するか、保存情報を削除してください。"],
+"主机 fingerprint 与保存的记录不一致。请先删除保存的凭据，再重新连接并确认新的 fingerprint。"=>["The host fingerprint does not match the saved record. Delete the saved login first, then reconnect and verify the new fingerprint.","ホスト fingerprintが保存済みの記録と一致しません。先に保存情報を削除し、再接続して新しい fingerprintを確認してください。"],
+"输入新密码"=>["Enter a new password","新しいパスワードを入力"],
+"重新登录头显"=>["Sign in to the headset again","ヘッドセットへ再ログイン"],
+"尚未开始安装，现有设置未变更。"=>["Installation did not start. Existing settings are unchanged.","インストールは開始されていません。現在の設定は変更されていません。"],
+"安装状态可能已变化，请查看操作日志，并查询版本确认当前状态。"=>["The installation may have changed. Check the activity log and query the version to confirm the current state.","インストール状態が変わっている可能性があります。操作ログを確認し、バージョンを照会して現在の状態を確認してください。"],
+"启用状态未确认 · 点击查询"=>["Enabled state unknown · Click to check","有効・無効が未確認です · 押して確認"],
 _=>return s};
     both[lang - 1]
 }

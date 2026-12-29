@@ -18,13 +18,13 @@ if(!onlyMeters){
     for(int side=0;side<2;++side){int x=24+588*side;
         guide::box(cr,x,492,564,300,18,.092,.137,.185);
         guide::fit(cr,x+24,540,300,24,side?tr(cj("右手手动调整","右手の手動調整"),"Right hand manual"):tr(cj("左手手动调整","左手の手動調整"),"Left hand manual"));
-        guide::action(cr,buttons,744+side,x+340,508,200,48,tr(cj("恢复测量值","測定値に戻す"),"Restore measured"));
+        guide::action(cr,buttons,844+side,x+340,508,200,48,tr(cj("恢复测量值","測定値に戻す"),"Restore measured"));
         for(int j=0;j<2;++j){int y=576+j*92;
             guide::fit(cr,x+24,y+22,220,19,j?tr(cj("小指→无名指","小指→薬指"),"Pinky to ring"):tr(cj("无名指→小指","薬指→小指"),"Ring to pinky"));
             guide::box(cr,x+24,y+36,400,14,6,.16,.22,.28);
             double w=400*pairCfg[side].leak[j]/600.;
             if(w>0)guide::box(cr,x+24,y+36,w,14,6,.33,.88,.64);
-            buttons.push_back({double(x+24),double(y+28),400,30,740+side*2+j,""});
+            buttons.push_back({double(x+24),double(y+28),400,30,840+side*2+j,""});
             guide::action(cr,buttons,770+side*2+j,x+440,y+24,100,40,std::to_string(pairCfg[side].leak[j]/10)+"%");
         }
     }
