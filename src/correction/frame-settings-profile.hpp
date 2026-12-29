@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +17,57 @@ inline void resetIndexCurl(Profile& profile){
     }
 }
 inline bool hasFullTouch(unsigned row){return row<8;}
+// Numeric-entry parsing for the detail/separation keyboards. Accepts
+// optional surrounding spaces and a sign; saturates instead of
+// overflowing so a huge entry clamps to the range end like any other
+// out-of-range value. Trailing junk is rejected (returns false) so
+// the caller can say so instead of silently ignoring the entry.
+inline bool parsePercentInput(const std::string& text,int& value){
+    size_t i=0;
+    while(i<text.size()&&(text[i]==' '||text[i]=='\t'))++i;
+    bool negative=false;
+    if(i<text.size()&&(text[i]=='-'||text[i]=='+'))negative=text[i++]=='-';
+    if(i>=text.size()||text[i]<'0'||text[i]>'9')return false;
+    long long parsed=0;
+    while(i<text.size()&&text[i]>='0'&&text[i]<='9'){
+        parsed=std::min(100000LL,parsed*10+(text[i++]-'0'));
+    }
+    while(i<text.size()&&(text[i]==' '||text[i]=='\t'))++i;
+    if(i!=text.size())return false;
+    value=int(negative?-parsed:parsed);
+    return true;
+}
+// Detail-panel marker/numeric edit in display percent. displayLow is
+// the deadzone the panel shows (dynamic cutoff while learning, else
+// the manual threshold); pushing is judged against it, not a stale
+// stored threshold, so display and saved values agree.
+//  - Deadzone edit is explicit: it becomes the manual threshold and
+//    pushes max up to keep the 10% gap.
+//  - Max edit never flips dynamic to manual: while dynamic it clamps
+//    at displayLow+10 instead of pushing the deadzone down. While
+//    manual it pushes the threshold down as before.
+//  - selected is never touched: editing an off finger's values does
+//    not switch it on.
+// Returns the percent actually applied (after clamping).
+inline int applyMarkerEdit(Finger& finger,int kind,int value,int displayLow){
+    int dz=int(std::lround(finger.threshold*100));
+    int mx=int(std::lround(finger.fullTouch*100));
+    if(kind==0){
+        dz=std::clamp(value,0,90);
+        if(dz>mx-10)mx=dz+10;
+        finger.threshold=dz/100.;finger.dynamic=false;finger.fullTouch=mx/100.;
+        return dz;
+    }
+    mx=std::clamp(value,25,100);
+    if(finger.dynamic){
+        const int low=displayLow>=0?displayLow:dz;
+        mx=std::min(100,std::max(mx,low+10));
+    }else if(mx<dz+10){
+        dz=mx-10;finger.threshold=dz/100.;
+    }
+    finger.fullTouch=mx/100.;
+    return mx;
+}
 inline bool parse(const std::string& text,Profile& result){
     if(text.size()>4096)return false;
     std::istringstream input(text);std::string tag,extra;int requested=-1;

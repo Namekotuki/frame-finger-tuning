@@ -50,7 +50,10 @@ public:
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width_,height_,0,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
         return texture_&&glGetError()==GL_NO_ERROR;
     }
-    bool update(cairo_surface_t* frame,bool metersOnly=false,bool quick=false,bool pair=false){
+    // Partial uploads repaint only the live-meter areas; the rest of the
+    // surface (buttons, labels) is unchanged since the last full frame.
+    // Page: 0 quick, 1 detail, 2 separation, 3 general (no live meters).
+    bool update(cairo_surface_t* frame,bool metersOnly=false,int page=0){
         cairo_surface_flush(frame);
         const auto* source=cairo_image_surface_get_data(frame);
         const auto stride=cairo_image_surface_get_stride(frame);
@@ -60,19 +63,13 @@ public:
                 std::memcpy(pixels_.data()+(h-1-row)*w*4,source+(y+row)*stride+x*4,w*4);
             glTexSubImage2D(GL_TEXTURE_2D,0,x,height_-y-h,w,h,GL_BGRA,GL_UNSIGNED_BYTE,pixels_.data());
         };
-        if(metersOnly&&quick&&width_==1200)upload(26,140,1148,330);
-        else if(metersOnly&&pair&&width_==1200&&height_>=1170)upload(24,960,1152,210);
-        else if(metersOnly&&width_==1200&&height_>=1040){
-            for(int side=0;side<2;++side){
-                const int x=16+side*590;
-                upload(x+112,111,463,35);
-                for(int j=0;j<6;++j){
-                    const int y=live_meter::rowTop(j);
-                    upload(x+212,y+13,362,41);
-                }
-                for(int j=0;j<3;++j)upload(x+6,248+j*100,112,52);
-                upload(x+6,545,112,52);
+        if(metersOnly&&width_==1200&&height_==1170){
+            if(page==0)upload(24,184,1152,340);           // quick meter cards
+            else if(page==2)upload(24,610,1152,104);      // separation meters
+            else if(page==1){                             // detail gauges
+                for(int side=0;side<2;++side){upload(24+588*side+132,324,432,766);upload(24+588*side+24,424,516,32);}
             }
+            // General tab has no live meters: nothing to upload.
         }else upload(0,0,width_,height_);
         glFlush();
         return glGetError()==GL_NO_ERROR;

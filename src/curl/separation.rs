@@ -7,15 +7,32 @@ fn pack(v: &[i32]) -> u64 {
 }
 fn parse(text: &str) -> Option<[u64; 2]> {
     let mut words = text.split_whitespace();
-    if !matches!(words.next()?, "FRAME_SEPARATION_1" | "FRAME_SEPARATION_2") {
+    let tag = words.next()?;
+    if !matches!(tag, "FRAME_SEPARATION_1" | "FRAME_SEPARATION_2" | "FRAME_SEPARATION_3") {
         return None;
     }
+    // _3 appends the last measured leak rates and their window per hand
+    // (for the settings UI's restore button); the driver ignores them
+    // after validating their shape.
+    let extra = if tag == "FRAME_SEPARATION_3" { 6 } else { 0 };
     let mut out = [0; 2];
     for slot in &mut out {
         let saved = words.next()?;
         let mut v = [0i32; 7];
         for x in &mut v {
             *x = words.next()?.parse().ok()?;
+        }
+        let mut measured = [0i32; 6];
+        for x in measured.iter_mut().take(extra) {
+            *x = words.next()?.parse().ok()?;
+        }
+        if extra > 0
+            && (!measured[..2].iter().all(|x| (-1..=600).contains(x))
+                || ![(measured[2], measured[3]), (measured[4], measured[5])]
+                    .iter()
+                    .all(|&(a, b)| a >= 0 && b <= 1000 && b >= a + 50))
+        {
+            return None;
         }
         let [kind, r, p, lo, hi, lo2, hi2] = v;
         if !matches!(saved, "0" | "1")
@@ -152,6 +169,21 @@ mod tests {
                 prev = v;
             }
         }
+    }
+    #[test]
+    fn parses_v3_with_measured_values() {
+        let v3 = parse(
+            "FRAME_SEPARATION_3 1 2 300 180 20 900 50 850 300 180 20 900 50 850 \
+             0 0 250 250 0 1000 0 1000 -1 -1 0 1000 0 1000",
+        )
+        .unwrap();
+        assert_eq!(v3[0], policies()[0]);
+        assert_eq!(correct([0.625, 0.25], v3[1], W), ([0.625, 0.25], 0));
+        assert!(parse(
+            "FRAME_SEPARATION_3 1 2 300 180 20 900 50 850 700 180 20 900 50 850 \
+             0 0 250 250 0 1000 0 1000 -1 -1 0 1000 0 1000"
+        )
+        .is_none());
     }
     #[test]
     fn reject_bad_profile() {

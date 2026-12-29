@@ -25,5 +25,29 @@ int main(){
         assert(!frame_settings::parse(v4+"extra",restored));
     }
     profile.fingers[0].threshold=1;assert(frame_settings::serialize(profile).empty());
+    // Numeric entry: negatives and huge values parse (then clamp at
+    // apply time); trailing junk and empty input are rejected.
+    int parsed=0;
+    assert(frame_settings::parsePercentInput(" 42 ",parsed)&&parsed==42);
+    assert(frame_settings::parsePercentInput("-5",parsed)&&parsed==-5);
+    assert(frame_settings::parsePercentInput("999999999999999999",parsed)&&parsed==100000);
+    assert(frame_settings::parsePercentInput("-999999999999999999",parsed)&&parsed==-100000);
+    assert(!frame_settings::parsePercentInput("12abc",parsed));
+    assert(!frame_settings::parsePercentInput("12%",parsed));
+    assert(!frame_settings::parsePercentInput("",parsed));
+    assert(!frame_settings::parsePercentInput("-",parsed));
+    // Marker edits use the displayed low, never enable an off finger,
+    // and max edits never flip dynamic to manual.
+    frame_settings::Finger dyn{false,true,0.,1.}; // off, dynamic, cutoff shown 30%
+    assert(frame_settings::applyMarkerEdit(dyn,1,35,30)==40); // clamps at low+10
+    assert(dyn.dynamic&&!dyn.selected&&dyn.fullTouch==.40&&dyn.threshold==0.);
+    assert(frame_settings::applyMarkerEdit(dyn,1,-5,30)==40);
+    frame_settings::Finger man{false,false,.20,.50};
+    assert(frame_settings::applyMarkerEdit(man,1,15,20)==25); // max floor, pushes dz
+    assert(!man.selected&&man.threshold==.15&&man.fullTouch==.25);
+    frame_settings::Finger dzEdit{false,true,.05,.60};
+    assert(frame_settings::applyMarkerEdit(dzEdit,0,55,30)==55); // explicit: manual, pushes max
+    assert(!dzEdit.dynamic&&!dzEdit.selected&&dzEdit.threshold==.55&&dzEdit.fullTouch==.65);
+    assert(frame_settings::applyMarkerEdit(dzEdit,0,-3,55)==0&&dzEdit.threshold==0.);
     std::puts("PASS native VR preferences roundtrip, side isolation and invalid profile refusal");
 }

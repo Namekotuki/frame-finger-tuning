@@ -11,14 +11,22 @@ use std::{
     thread,
     time::Duration,
 };
-const BG: C = C::from_rgb(14, 21, 29);
-const PANEL: C = C::from_rgb(24, 35, 47);
-const EDGE: C = C::from_rgb(46, 63, 79);
-const TEXT: C = C::from_rgb(235, 243, 249);
-const MUTED: C = C::from_rgb(156, 177, 196);
-const GREEN: C = C::from_rgb(98, 228, 191);
-const AMBER: C = C::from_rgb(255, 201, 119);
-const RED: C = C::from_rgb(255, 150, 145);
+// Preview palette (index-v10): green = ok/confirmed, blue = input,
+// red = destructive. The window is always dark (see style()).
+const BG: C = C::from_rgb(11, 17, 24);
+const PANEL: C = C::from_rgb(17, 28, 40);
+const CARD2: C = C::from_rgb(10, 18, 28);
+const EDGE: C = C::from_rgb(34, 56, 76);
+const TEXT: C = C::from_rgb(232, 241, 245);
+const MUTED: C = C::from_rgb(143, 166, 179);
+const FAINT: C = C::from_rgb(95, 118, 132);
+const GREEN: C = C::from_rgb(53, 208, 165);
+const GREEN_DARK: C = C::from_rgb(18, 59, 49);
+const DARK_FG: C = C::from_rgb(6, 35, 27);
+const BTN: C = C::from_rgb(29, 48, 69);
+const AMBER: C = C::from_rgb(251, 191, 36);
+const RED: C = C::from_rgb(243, 184, 198);
+const DANGER_BG: C = C::from_rgb(58, 36, 48);
 fn address(v: &str) -> io::Result<Ipv4Addr> {
     host(v.trim()).ok_or_else(|| io::Error::other(headset::INVALID))
 }
@@ -366,6 +374,10 @@ fn logged_steamvr_version() -> String {
     "unknown".into()
 }
 fn style(ctx: &e::Context) {
+    // eframe 0.31 has no follow_system_theme/default_theme options; the
+    // theme lives in egui. Pin dark so a light Windows theme cannot turn
+    // text inputs white, and install the same visuals for both slots.
+    ctx.set_theme(e::ThemePreference::Dark);
     let mut f = e::FontDefinitions::default();
     let fonts = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("Fonts");
     for name in [
@@ -396,50 +408,207 @@ fn style(ctx: &e::Context) {
     let mut v = e::Visuals::dark();
     v.override_text_color = Some(TEXT);
     v.panel_fill = BG;
-    v.faint_bg_color = PANEL;
-    v.extreme_bg_color = BG;
-    v.selection.bg_fill = C::from_rgb(20, 102, 95);
-    v.widgets.active.bg_fill = EDGE;
+    v.window_fill = PANEL;
+    v.faint_bg_color = CARD2;
+    // TextEdit background (IP address and password fields).
+    v.extreme_bg_color = CARD2;
+    v.hyperlink_color = GREEN;
+    v.selection.bg_fill = GREEN_DARK;
     v.selection.stroke = Stroke::new(1.5_f32, GREEN);
+    v.widgets.noninteractive.bg_fill = PANEL;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, EDGE);
     for visuals in [
         &mut v.widgets.inactive,
         &mut v.widgets.hovered,
         &mut v.widgets.active,
         &mut v.widgets.open,
+        &mut v.widgets.noninteractive,
     ] {
-        visuals.corner_radius = e::CornerRadius::same(8);
+        visuals.corner_radius = e::CornerRadius::same(10);
         visuals.expansion = 0.;
     }
-    v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, C::from_rgb(105, 147, 163));
+    v.widgets.inactive.bg_fill = BTN;
+    v.widgets.inactive.bg_stroke = Stroke::new(1_f32, EDGE);
+    v.widgets.hovered.bg_fill = BTN;
+    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, C::from_rgb(70, 105, 138));
+    v.widgets.active.bg_fill = BTN;
     v.widgets.active.bg_stroke = Stroke::new(1_f32, GREEN);
-    ctx.set_visuals(v);
+    ctx.set_visuals_of(e::Theme::Dark, v.clone());
+    ctx.set_visuals_of(e::Theme::Light, v);
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = vec2(10., 10.);
+        s.spacing.item_spacing = vec2(GAP, 10.);
         s.text_styles
-            .insert(e::TextStyle::Body, FontId::proportional(16.));
+            .insert(e::TextStyle::Body, FontId::proportional(14.));
+        s.text_styles
+            .insert(e::TextStyle::Button, FontId::proportional(14.));
     });
 }
+// Button dimensions from the preview (848px window, 22px padding):
+//   normal   h44  font14    padding 12x8   radius10
+//   main     h54  font16    padding 15     radius10
+//   main+sub h72  font16/11.5              radius10
+//   small    h36  font13    padding 9x6    radius10
+//   tab      h42  font14    padding 11     radius10
+//   language h36  font12.5  padding 8x12   radius9
+//   input    h~48 font15    padding 12x14  radius10
+//   card     padding18 radius13, subcard padding14 radius11, row gap9
+const BTN_H: f32 = 44.;
+const BTN_MAIN_H: f32 = 54.;
+const BTN_SUB_H: f32 = 72.;
+const BTN_SMALL_H: f32 = 36.;
+const TAB_H: f32 = 42.;
+const LANG_H: f32 = 36.;
+const ROW_HEIGHT: f32 = BTN_H;
+const GAP: f32 = 9.;
+const INPUT_MARGIN: i8 = 14;
+// Yu Gothic Medium glyphs sit above the line-box centre in egui, so
+// Japanese button text is shifted down; YaHei (zh/en) needs no shift.
+fn text_dy(size: f32) -> f32 {
+    if language::code() == "ja" {
+        size * 0.09
+    } else {
+        0.
+    }
+}
+// All buttons are painted by hand so the text can be centred optically
+// (see text_dy) and long labels shrink instead of overflowing the row.
+fn button_paint(
+    ui: &mut e::Ui,
+    label: &str,
+    w: f32,
+    h: f32,
+    fill: C,
+    fg: C,
+    size: f32,
+    stroke: Stroke,
+    sub: Option<(&str, C)>,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(w, h), e::Sense::click());
+    response.widget_info(|| {
+        e::WidgetInfo::labeled(e::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let enabled = ui.is_enabled();
+    let (mut fill, mut fg, mut stroke) = (fill, fg, stroke);
+    if !enabled {
+        fill = fill.gamma_multiply(0.45);
+        fg = fg.gamma_multiply(0.45);
+        stroke.color = stroke.color.gamma_multiply(0.45);
+    } else if response.hovered() {
+        fill = fill.gamma_multiply(1.18);
+    }
+    if response.has_focus() {
+        stroke = Stroke::new(2_f32, TEXT);
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect(rect, 10., fill, stroke, e::StrokeKind::Inside);
+    let fit = |text: &str, size: f32| {
+        let width = painter
+            .layout_no_wrap(text.to_owned(), FontId::proportional(size), fg)
+            .size()
+            .x;
+        if width > w - 16. && width > 0. {
+            size * (w - 16.) / width
+        } else {
+            size
+        }
+    };
+    let size = fit(label, size);
+    let cy = rect.center().y;
+    let (main_y, sub) = match sub {
+        Some((text, color)) => (cy - 11., Some((text, color))),
+        None => (cy, None),
+    };
+    painter.text(
+        pos2(rect.center().x, main_y + text_dy(size)),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(size),
+        fg,
+    );
+    if let Some((text, color)) = sub {
+        let sub_size = fit(text, 11.5);
+        painter.text(
+            pos2(rect.center().x, cy + 13. + text_dy(sub_size)),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(sub_size),
+            if enabled { color } else { color.gamma_multiply(0.45) },
+        );
+    }
+    response
+        .on_hover_cursor(e::CursorIcon::PointingHand)
+        .clicked()
+}
 fn button(ui: &mut e::Ui, t: &str, w: f32, on: bool) -> bool {
-    let b = e::Button::new(T::new(tr(t)).size(16.).color(if on { BG } else { TEXT }))
-        .fill(if on { GREEN } else { EDGE })
-        .corner_radius(8.)
-        .min_size(vec2(w, ROW_HEIGHT));
-    ui.add(b).clicked()
+    button_h(ui, t, w, BTN_H, on)
+}
+fn button_h(ui: &mut e::Ui, t: &str, w: f32, h: f32, on: bool) -> bool {
+    button_paint(
+        ui,
+        tr(t),
+        w,
+        h,
+        if on { GREEN } else { BTN },
+        if on { DARK_FG } else { TEXT },
+        14.,
+        Stroke::NONE,
+        None,
+    )
+}
+// Display text that is already translated (contains a value).
+fn button_text(ui: &mut e::Ui, label: &str, w: f32, on: bool) -> bool {
+    button_paint(
+        ui,
+        label,
+        w,
+        BTN_H,
+        if on { GREEN } else { BTN },
+        if on { DARK_FG } else { TEXT },
+        14.,
+        Stroke::NONE,
+        None,
+    )
 }
 fn button_color(ui: &mut e::Ui, t: &str, w: f32, fill: C, fg: C) -> bool {
-    let b = e::Button::new(T::new(tr(t)).size(16.).color(fg))
-        .fill(fill).corner_radius(8.).min_size(vec2(w, ROW_HEIGHT));
-    ui.add(b).clicked()
+    button_paint(ui, tr(t), w, BTN_H, fill, fg, 14., Stroke::NONE, None)
 }
-const ROW_HEIGHT: f32 = 42.;
-const ACTION_WIDTH: f32 = 136.;
-const GAP: f32 = 10.;
-const INPUT_MARGIN: i8 = 12;
-fn form_width(width: f32) -> f32 {
-    (width - 2. * (ACTION_WIDTH + GAP + INPUT_MARGIN as f32)).max(190.)
+fn button_outline(
+    ui: &mut e::Ui,
+    t: &str,
+    w: f32,
+    h: f32,
+    fill: C,
+    fg: C,
+    border: C,
+) -> bool {
+    button_paint(
+        ui,
+        tr(t),
+        w,
+        h,
+        fill,
+        fg,
+        if h <= BTN_SMALL_H { 12.5 } else { 14. },
+        Stroke::new(1_f32, border),
+        None,
+    )
 }
-
+fn button_main(ui: &mut e::Ui, t: &str, sub: Option<&str>, w: f32) -> bool {
+    button_paint(
+        ui,
+        tr(t),
+        w,
+        if sub.is_some() { BTN_SUB_H } else { BTN_MAIN_H },
+        GREEN,
+        DARK_FG,
+        16.,
+        Stroke::NONE,
+        sub.map(|s| (tr(s), C::from_rgb(11, 74, 58))),
+    )
+}
+fn button_danger(ui: &mut e::Ui, t: &str, w: f32) -> bool {
+    button_color(ui, t, w, DANGER_BG, RED)
+}
 // The whole tile is clickable, and keyboard focus follows the same outline.
 fn choice(ui: &mut e::Ui, size: Vec2, label: &str, selected: bool, toggle: bool) -> e::Response {
     let (rect, response) = ui.allocate_exact_size(size, e::Sense::click());
@@ -462,21 +631,20 @@ fn choice(ui: &mut e::Ui, size: Vec2, label: &str, selected: bool, toggle: bool)
     });
     let hovered = response.hovered() || response.has_focus();
     let bg = match (selected, hovered) {
-        (true, true) => C::from_rgb(31, 83, 77),
-        (true, false) => C::from_rgb(22, 65, 63),
-        (false, true) => C::from_rgb(56, 80, 99),
-        (false, false) => EDGE,
+        (true, _) => C::from_rgb(13, 42, 35),
+        (false, true) => BTN,
+        (false, false) => C::from_rgb(20, 33, 47),
     };
     let accent = if selected { GREEN } else { MUTED };
     let outline = if response.has_focus() {
         Stroke::new(2_f32, TEXT)
-    } else if selected || hovered {
-        Stroke::new(1_f32, accent)
+    } else if selected {
+        Stroke::new(1_f32, GREEN)
     } else {
-        Stroke::NONE
+        Stroke::new(1_f32, EDGE)
     };
     let painter = ui.painter_at(rect);
-    painter.rect(rect, 8., bg, outline, e::StrokeKind::Inside);
+    painter.rect(rect, 10., bg, outline, e::StrokeKind::Inside);
     let cy = rect.center().y;
     let (left, right) = if toggle {
         let track = e::Rect::from_center_size(pos2(rect.right() - 31., cy), vec2(36., 20.));
@@ -486,13 +654,13 @@ fn choice(ui: &mut e::Ui, size: Vec2, label: &str, selected: bool, toggle: bool)
             if selected {
                 GREEN
             } else {
-                C::from_rgb(96, 118, 135)
+                C::from_rgb(58, 79, 99)
             },
         );
         painter.circle_filled(
             track.center() + vec2(if selected { 8. } else { -8. }, 0.),
             7.,
-            if selected { BG } else { TEXT },
+            if selected { DARK_FG } else { TEXT },
         );
         (rect.left() + 13., track.left() - 8.)
     } else {
@@ -503,8 +671,12 @@ fn choice(ui: &mut e::Ui, size: Vec2, label: &str, selected: bool, toggle: bool)
         }
         (rect.left() + 37., rect.right() - 12.)
     };
-    let mut font = FontId::proportional(16.);
-    let text_color = if selected { GREEN } else { TEXT };
+    let mut font = FontId::proportional(13.5);
+    let text_color = if selected {
+        GREEN
+    } else {
+        C::from_rgb(185, 205, 216)
+    };
     let width = painter
         .layout_no_wrap(label.to_owned(), font.clone(), text_color)
         .size()
@@ -512,23 +684,110 @@ fn choice(ui: &mut e::Ui, size: Vec2, label: &str, selected: bool, toggle: bool)
     if width > right - left {
         font.size *= ((right - left - 2.) / width).min(1.);
     }
-    painter.text(pos2(left, cy), Align2::LEFT_CENTER, label, font, text_color);
+    painter.text(
+        pos2(left, cy + text_dy(font.size)),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        text_color,
+    );
     response.on_hover_cursor(e::CursorIcon::PointingHand)
 }
+// Checkbox row; the whole row is one hit target.
 fn save_toggle(ui: &mut e::Ui, save: &mut bool, width: f32) -> e::Response {
-    let mut response = choice(ui, vec2(width, ROW_HEIGHT), tr("保存凭据"), *save, true);
+    let (rect, mut response) =
+        ui.allocate_exact_size(vec2(width, ROW_HEIGHT), e::Sense::click());
     if response.clicked() {
         *save = !*save;
         response.mark_changed();
     }
-    response
+    response.widget_info(|| {
+        e::WidgetInfo::selected(
+            e::WidgetType::Checkbox,
+            ui.is_enabled(),
+            *save,
+            tr("保存凭据"),
+        )
+    });
+    let painter = ui.painter_at(rect);
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 10., C::from_rgb(20, 33, 47));
+    }
+    let cy = rect.center().y;
+    let box_rect = e::Rect::from_center_size(pos2(rect.left() + 14., cy), vec2(20., 20.));
+    painter.rect(
+        box_rect,
+        5.,
+        if *save { GREEN } else { CARD2 },
+        Stroke::new(1_f32, if *save { GREEN } else { EDGE }),
+        e::StrokeKind::Inside,
+    );
+    if *save {
+        let c = box_rect.center();
+        painter.line_segment(
+            [c + vec2(-5., 0.), c + vec2(-1.5, 4.)],
+            Stroke::new(2.2_f32, DARK_FG),
+        );
+        painter.line_segment(
+            [c + vec2(-1.5, 4.), c + vec2(5.5, -4.5)],
+            Stroke::new(2.2_f32, DARK_FG),
+        );
+    }
+    painter.text(
+        pos2(rect.left() + 36., cy + text_dy(14.)),
+        Align2::LEFT_CENTER,
+        tr("保存凭据"),
+        FontId::proportional(14.),
+        MUTED,
+    );
+    response.on_hover_cursor(e::CursorIcon::PointingHand)
 }
 fn card(ui: &mut e::Ui, body: impl FnOnce(&mut e::Ui)) {
     e::Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0_f32, EDGE))
-        .corner_radius(14.)
-        .inner_margin(16)
+        .corner_radius(13.)
+        .inner_margin(18)
+        .show(ui, |u| {
+            u.set_min_width(u.available_width());
+            body(u);
+        });
+}
+fn subcard(ui: &mut e::Ui, body: impl FnOnce(&mut e::Ui)) {
+    e::Frame::new()
+        .fill(C::from_rgb(20, 33, 47))
+        .stroke(Stroke::new(1.0_f32, EDGE))
+        .corner_radius(11.)
+        .inner_margin(14)
+        .show(ui, |u| {
+            u.set_min_width(u.available_width());
+            body(u);
+        });
+}
+fn note_box(ui: &mut e::Ui, warn: bool, body: impl FnOnce(&mut e::Ui)) {
+    e::Frame::new()
+        .fill(if warn { C::from_rgb(36, 29, 13) } else { CARD2 })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if warn {
+                C::from_rgb(107, 85, 24)
+            } else {
+                C::from_rgb(53, 83, 110)
+            },
+        ))
+        .corner_radius(11.)
+        .inner_margin(e::Margin::symmetric(14, 12))
+        .show(ui, |u| {
+            u.set_min_width(u.available_width());
+            body(u);
+        });
+}
+fn error_box(ui: &mut e::Ui, body: impl FnOnce(&mut e::Ui)) {
+    e::Frame::new()
+        .fill(DANGER_BG)
+        .stroke(Stroke::new(1.0_f32, C::from_rgb(107, 58, 74)))
+        .corner_radius(11.)
+        .inner_margin(e::Margin::symmetric(16, 14))
         .show(ui, |u| {
             u.set_min_width(u.available_width());
             body(u);
@@ -537,25 +796,186 @@ fn card(ui: &mut e::Ui, body: impl FnOnce(&mut e::Ui)) {
 fn label(ui: &mut e::Ui, s: &str, sz: f32, c: C) {
     ui.label(T::new(tr(s)).size(sz).color(c));
 }
+fn label_bold(ui: &mut e::Ui, s: &str, sz: f32, c: C) {
+    ui.label(T::new(tr(s)).size(sz).color(c).strong());
+}
+// Log lines are stored already translated; match keywords in all three
+// languages. Green = ok, amber = warning/error, muted = device detail.
+fn log_color(line: &str) -> C {
+    const BAD: [&str; 12] = [
+        "失败", "错误", "无法", "超时", "中断", "失敗", "できません", "タイムアウト",
+        "failed", "error", "cannot", "timed out",
+    ];
+    const GOOD: [&str; 10] = [
+        "[ok", "完成", "成功", "正常", "完了", "同期中", "接続できました",
+        "complete", "synced", "verified",
+    ];
+    if line.contains("rc=") && !line.contains("[ok") || BAD.iter().any(|k| line.contains(k)) {
+        AMBER
+    } else if GOOD.iter().any(|k| line.contains(k)) {
+        GREEN
+    } else if line.contains("Frame ·") || line.contains("PC ·") {
+        MUTED
+    } else {
+        C::from_rgb(169, 195, 212)
+    }
+}
+// Pill tag: kind 0 = green, 1 = gray, 2 = warn.
+fn tag(ui: &mut e::Ui, text: &str, kind: u8) {
+    let text = tr(text);
+    let (fill, fg) = match kind {
+        0 => (GREEN_DARK, GREEN),
+        2 => (C::from_rgb(58, 47, 20), AMBER),
+        _ => (BTN, C::from_rgb(185, 205, 216)),
+    };
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), fg)
+        .size()
+        .x
+        + 20.;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.), e::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 11., fill);
+    painter.text(
+        rect.center() + vec2(0., text_dy(11.5)),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(11.5),
+        fg,
+    );
+}
+// Step dots: state 0 off, 1 current, 2 done, 3 failed, 4 plain, 5 dash.
+fn dots(ui: &mut e::Ui, items: &[(u8, &str)]) {
+    let col = (ui.available_width() - GAP * (items.len() - 1) as f32) / items.len() as f32;
+    ui.horizontal(|ui| {
+        for (i, (state, text)) in items.iter().enumerate() {
+            ui.vertical(|ui| {
+                ui.set_width(col);
+                let (rect, _) = ui.allocate_exact_size(vec2(col, 36.), e::Sense::hover());
+                let centre = rect.center();
+                let (fill, fg) = match state {
+                    1 => (GREEN, DARK_FG),
+                    2 | 4 => (GREEN_DARK, GREEN),
+                    3 => (C::from_rgb(58, 47, 20), AMBER),
+                    _ => (C::from_rgb(34, 56, 76), FAINT),
+                };
+                let painter = ui.painter_at(rect);
+                painter.circle_filled(centre, 18., fill);
+                if *state == 2 {
+                    painter.line_segment(
+                        [centre + vec2(-7., 0.), centre + vec2(-2., 5.)],
+                        Stroke::new(2.6_f32, fg),
+                    );
+                    painter.line_segment(
+                        [centre + vec2(-2., 5.), centre + vec2(8., -5.)],
+                        Stroke::new(2.6_f32, fg),
+                    );
+                } else {
+                    let mark = match state {
+                        3 => "!".to_owned(),
+                        5 => "–".to_owned(),
+                        _ => format!("{}", i + 1),
+                    };
+                    painter.text(
+                        centre + vec2(0., text_dy(16.)),
+                        Align2::CENTER_CENTER,
+                        mark,
+                        FontId::proportional(16.),
+                        fg,
+                    );
+                }
+                let color = match state {
+                    1 => TEXT,
+                    2 => GREEN,
+                    3 => AMBER,
+                    _ => C::from_rgb(185, 205, 216),
+                };
+                ui.vertical_centered(|ui| {
+                    ui.label(T::new(tr(text)).size(13.).color(color));
+                });
+            });
+        }
+    });
+}
+fn num_card(ui: &mut e::Ui, mark: &str, warn: bool, title: &str, body: &str, guide_link: bool) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(38., 38.), e::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.circle_filled(
+                rect.center(),
+                19.,
+                if warn {
+                    C::from_rgb(58, 47, 20)
+                } else {
+                    GREEN_DARK
+                },
+            );
+            painter.text(
+                rect.center() + vec2(0., text_dy(17.)),
+                Align2::CENTER_CENTER,
+                mark,
+                FontId::proportional(17.),
+                if warn { AMBER } else { GREEN },
+            );
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                if guide_link {
+                    ui.horizontal_wrapped(|ui| {
+                        label_bold(ui, title, 16., TEXT);
+                        if ui
+                            .link(T::new(tr("打开头显 SSH 教程 ↗")).color(GREEN).size(13.))
+                            .clicked()
+                        {
+                            ui.ctx().open_url(e::OpenUrl::new_tab(headset::GUIDE));
+                        }
+                    });
+                } else {
+                    label_bold(ui, title, 16., TEXT);
+                }
+                label(ui, body, 13., MUTED);
+            });
+        });
+    });
+}
+fn progress_bar(ui: &mut e::Ui, frac: f32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 12.), e::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6., C::from_rgb(34, 56, 76));
+    let frac = frac.clamp(0., 1.);
+    if frac > 0. {
+        let filled = e::Rect::from_min_size(rect.min, vec2(rect.width() * frac, 12.));
+        painter.rect_filled(
+            filled,
+            e::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: if frac > 0.98 { 6 } else { 0 },
+                se: if frac > 0.98 { 6 } else { 0 },
+            },
+            GREEN,
+        );
+    }
+}
 fn logo(ui: &mut e::Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(50., 50.), e::Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(46., 46.), e::Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, 12., GREEN);
-    for (i, (start, end)) in [(21., 32.), (12., 38.), (8., 37.), (14., 36.), (21., 30.)]
-        .into_iter()
-        .enumerate()
-    {
-        let x = r.left() + 11. + i as f32 * 7.;
+    for (i, height) in [14., 24., 18., 28.].into_iter().enumerate() {
+        let x = r.left() + 13. + i as f32 * 8.;
+        let cy = r.center().y;
         p.line_segment(
-            [pos2(x, r.top() + start), pos2(x, r.top() + end)],
-            Stroke::new(3.5_f32, BG),
+            [pos2(x, cy - height / 2.), pos2(x, cy + height / 2.)],
+            Stroke::new(4_f32, DARK_FG),
         );
     }
 }
 fn station(ui: &mut e::Ui, monitor: &Monitor) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 78.), e::Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), e::Sense::hover());
     let p = ui.painter();
-    let cy = r.top() + 23.;
+    let cy = r.top() + 20.;
     let w = r.width();
     let nodes = [
         (0.10, "SteamVR", monitor.running),
@@ -567,7 +987,7 @@ fn station(ui: &mut e::Ui, monitor: &Monitor) {
         let x = r.left() + w * nodes[i - 1].0;
         let end = r.left() + w * nodes[i].0;
         p.line_segment(
-            [pos2(x + 24., cy), pos2(end - 24., cy)],
+            [pos2(x + 22., cy), pos2(end - 22., cy)],
             Stroke::new(
                 2.0_f32,
                 if nodes[i].2 && nodes[i - 1].2 {
@@ -584,42 +1004,40 @@ fn station(ui: &mut e::Ui, monitor: &Monitor) {
         let centre = pos2(x, cy);
         p.circle_filled(
             centre,
-            22.,
-            if *on { C::from_rgb(24, 73, 69) } else { EDGE },
+            18.,
+            if *on { GREEN_DARK } else { C::from_rgb(34, 56, 76) },
         );
         if *on {
             p.line_segment(
-                [centre + vec2(-8., 0.), centre + vec2(-2., 6.)],
-                Stroke::new(2.8_f32, c),
+                [centre + vec2(-7., 0.), centre + vec2(-2., 5.)],
+                Stroke::new(2.6_f32, c),
             );
             p.line_segment(
-                [centre + vec2(-2., 6.), centre + vec2(9., -6.)],
-                Stroke::new(2.8_f32, c),
+                [centre + vec2(-2., 5.), centre + vec2(8., -5.)],
+                Stroke::new(2.6_f32, c),
             );
         } else {
             p.text(
-                centre,
+                centre + vec2(0., text_dy(14.)),
                 Align2::CENTER_CENTER,
-                format!("{:02}", i + 1),
-                FontId::proportional(15.),
-                c,
+                format!("{}", i + 1),
+                FontId::proportional(14.),
+                FAINT,
             );
         }
         p.text(
-            pos2(x, cy + 41.),
+            pos2(x, cy + 36. + text_dy(13.)),
             Align2::CENTER_CENTER,
             if i >= 2 {
-                format!("{}  {}", tr(name), hz_text(monitor.hand_hz[i - 2]))
+                format!("{} {}", tr(name), hz_text(monitor.hand_hz[i - 2]))
             } else {
                 tr(name).to_owned()
             },
-            FontId::proportional(16.),
-            c,
+            FontId::proportional(13.),
+            if *on { GREEN } else { C::from_rgb(185, 205, 216) },
         );
     }
 }
-// Read only the recorded peer. Discovery can rank other network addresses
-// higher, but those are never destinations for an automatic SSH login.
 fn paired_address(peer: &serde_json::Value) -> Option<Ipv4Addr> {
     pairing::valid_id(peer["id"].as_str()?).then_some(())?;
     host(peer["host"].as_str()?)
@@ -713,6 +1131,7 @@ struct Desk {
     connect_error: bool,
     setup_done: bool,
     setup_error: Option<&'static str>,
+    setup_message: Option<&'static str>,
     // Saved-login failure (AUTH / fingerprint mismatch) awaiting recovery:
     // entering a new password or deleting the saved credential.
     login_error: Option<&'static str>,
@@ -785,9 +1204,14 @@ impl Desk {
             || !self.save
             || !self.stored
             || !self.password.is_empty()
-            || self.busy.is_some()
-            || self.confirm.is_some()
         {
+            return;
+        }
+        if self.busy.is_some() || self.confirm.is_some() {
+            // Transient: another operation or a confirmation dialog is in
+            // the way. Keep the job so auto-reconnect resumes afterwards
+            // instead of being silently dropped.
+            self.reconnect = Some(job);
             return;
         }
         if job.rx.is_none() && Instant::now() >= job.next {
@@ -818,6 +1242,12 @@ impl Desk {
                     if matches!(e, headset::AUTH | headset::TRUST) {
                         // Saved login no longer works: surface recovery
                         // (new password / forget) instead of retrying it.
+                        if e == headset::TRUST {
+                            // The host key no longer matches what was
+                            // verified; keeping it would pin every retry
+                            // to the old key and block re-confirmation.
+                            self.verified = None;
+                        }
                         self.login_error = Some(e);
                         if e == headset::AUTH {
                             self.save = true;
@@ -949,11 +1379,11 @@ impl Desk {
         self.disabled = false;
         // Nothing confirmed for the old address may carry over.
         self.checked = false;
-        self.connect_error = false;
         self.password_stage = false;
         self.pending = None;
         self.setup_done = false;
         self.setup_error = None;
+        self.setup_message = None;
         self.login_error = None;
         self.verified = None;
         self.stored = self.preview.is_none()
@@ -973,6 +1403,7 @@ impl Desk {
         if action == "install" {
             self.setup_done = false;
             self.setup_error = None;
+            self.setup_message = None;
         }
         if action == "query" {
             self.checked = false;
@@ -1051,6 +1482,10 @@ impl Desk {
                 self.save = false;
                 self.stored = false;
                 self.login_error = None;
+                // The saved pin is gone; the session-verified fingerprint
+                // must go too, or the next probe would silently pin the
+                // old host key instead of asking for confirmation again.
+                self.verified = None;
                 self.password_hint = false;
                 self.password = credentials::Secret::default();
                 self.record("已忘记此地址的凭据。");
@@ -1079,6 +1514,7 @@ impl Desk {
         if action == "install" {
             self.setup_done = false;
             self.setup_error = None;
+            self.setup_message = None;
             self.stage = 0;
         }
         let label = self.action_label(action);
@@ -1134,7 +1570,7 @@ impl Desk {
                 } => {
                     // Stage 3 (index 2): restart confirmation is current
                     // while the modal waits for the user's decision.
-                    self.stage = 2;
+                    self.stage = self.stage.max(2);
                     self.record("等待确认重启头显 SteamVR。");
                     self.restart = Some((streaming, blocked, decision));
                 }
@@ -1147,17 +1583,27 @@ impl Desk {
                 Event::Owner(s) => self.owner_notice(s),
                 Event::Candidate(s) => self.candidate_notice(s),
                 Event::Step(t) => {
-                    self.stage = match t {
+                    // Install stages in the order headset::work emits
+                    // them. The PC SteamVR check runs after the restart
+                    // confirmation and before the headset install, so it
+                    // belongs to stage 3 (index 2), never stage 5. The
+                    // stage only ever moves forward.
+                    let mapped = match t {
                         "正在连接头显并校验指纹…" => 0,
                         "正在检查头显安装和串流状态…" => 1,
+                        "正在检查电脑 SteamVR…"
+                        | "电脑 SteamVR 正在运行，安装完成后请重启。"
+                        | "电脑 SteamVR 已关闭，将直接安装并登记自动启动。" => 2,
                         "正在安装头显驱动，完成后将自动重启头显 SteamVR…"
                         | "发现已有插件，正在清理旧驱动和面板并重新安装…"
                         | "头显 SteamVR 已重启并通过验证。"
+                        | "头显驱动已启用。"
                         | "头显已是当前版本，已跳过安装。" => 3,
-                        "正在检查电脑 SteamVR…" | "正在安装电脑驱动并配对…" => 4,
+                        "正在安装电脑驱动并配对…" => 4,
                         "正在注册后台自动同步…" => 5,
                         _ => self.stage,
                     };
+                    self.stage = self.stage.max(mapped);
                     self.record(t);
                     self.note(t, AMBER);
                 }
@@ -1177,6 +1623,12 @@ impl Desk {
                             if done_action != Some("probe") {
                                 self.login_error = None;
                             }
+                            if done_action == Some("uninstall") {
+                                // Uninstall deletes the saved credential
+                                // and its pin; drop the verified copy too
+                                // so the next connection re-confirms.
+                                self.verified = None;
+                            }
                         }
                         if matches!(done_action, Some("query" | "install")) {
                             self.checked = true;
@@ -1184,6 +1636,7 @@ impl Desk {
                         if done_action == Some("install") {
                             self.setup_done = true;
                             self.setup_error = None;
+                            self.setup_message = result.ok();
                             self.stage = 6;
                         }
                     } else {
@@ -1210,6 +1663,13 @@ impl Desk {
                                 self.last_address = self.address.clone();
                             }
                             if matches!(error, headset::AUTH | headset::TRUST) {
+                                if error == headset::TRUST {
+                                    // Host key changed or confirmation was
+                                    // declined: forget the verified copy
+                                    // so a retry can ask again instead of
+                                    // pinning the old key forever.
+                                    self.verified = None;
+                                }
                                 self.login_error = Some(error);
                                 if error == headset::AUTH {
                                     // Let a typed password replace the saved one.
@@ -1281,24 +1741,27 @@ impl Desk {
         }
     }
     fn guide_page(&mut self, ui: &mut e::Ui) {
+        // Only reached from "设置方法" on the connection card. The Valve
+        // guide link lives on this screen only.
         card(ui, |ui| {
-            label(ui, "启用开发者模式", 24., TEXT);
-            label(ui, "首次使用请在头显的「Steam 设置 ＞ 系统 ＞ 启用开发者模式」中开启，并设置用户密码。", 15., MUTED);
-            ui.horizontal(|ui| {
-                if ui.link(T::new(tr("打开头显 SSH 教程 ↗")).color(GREEN).size(16.)).clicked() {
-                    ui.ctx().open_url(e::OpenUrl::new_tab(headset::GUIDE));
-                }
-            });
-            for line in [
-                "1.  电脑 SteamVR 可保持关闭。选择头显 IP，填写密码并点击「一键安装」。",
-                "2.  在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。",
-            ] {
-                label(ui, line, 15., TEXT);
-            }
-            if button(ui, "返回", 180., true) {
-                self.guide = false;
-            }
+            label(ui, "请在头显上启用 SSH", 30., GREEN);
+            label(ui, "安装前，请先让头显可以使用 SSH。完成后在下一步输入地址和密码。", 13., MUTED);
+            dots(ui, &[(1, "启用 SSH"), (0, "地址与密码输入"), (0, "安装"), (0, "校准")]);
         });
+        num_card(ui, "1", false, "将电脑和 Frame 连接到同一局域网",
+            "请将此电脑和 Frame 连接到同一可信局域网。", false);
+        num_card(ui, "2", false, "启用开发者模式",
+            "请在头显的「Steam 设置 ＞ 系统 ＞ 启用开发者模式」中开启。这样即可使用 SSH。", true);
+        num_card(ui, "3", false, "设置 steamos 用户密码",
+            "请为头显的 steamos 用户设置密码。下一步输入。", false);
+        num_card(ui, "4", false, "确认 IP 地址",
+            "地址可在下一步从候选选择或手动输入。", false);
+        note_box(ui, false, |ui| {
+            label(ui, "电脑端 SteamVR 可保持关闭。若已启动，安装后请重启电脑端 SteamVR。", 13., TEXT);
+        });
+        if button_main(ui, "前往地址输入", None, ui.available_width()) {
+            self.guide = false;
+        }
     }
     fn password_page(&mut self, ui: &mut e::Ui) {
         // A saved fingerprint pin that no longer matches can only be cleared
@@ -1306,7 +1769,7 @@ impl Desk {
         let pin_blocked = self.login_error == Some(headset::TRUST) && self.stored;
         card(ui, |ui| {
             if self.login_error.is_some() {
-                label(ui, "重新登录头显", 22., AMBER);
+                label(ui, "重新登录头显", 30., AMBER);
                 label(
                     ui,
                     if pin_blocked {
@@ -1314,20 +1777,32 @@ impl Desk {
                     } else {
                         "保存的密码可能已失效，请输入新密码，或删除保存的凭据。"
                     },
-                    15.,
+                    13.,
                     MUTED,
                 );
             } else {
-                label(ui, "已连接头显，请输入 SSH 密码。", 22., GREEN);
+                label(ui, "已连接头显。", 30., GREEN);
+                label(
+                    ui,
+                    &tr("已确认 {} 的 SSH fingerprint。请输入头显上设置的用户密码。")
+                        .replace("{}", &self.address),
+                    13.,
+                    MUTED,
+                );
             }
-            label(ui, "头显 SSH 密码", 14., MUTED);
+            dots(ui, &[(2, "头显已连接"), (3, "SSH 登录"), (5, "驱动确认"), (5, "配对")]);
+        });
+        card(ui, |ui| {
+            label_bold(ui, "头显 SSH 密码", 16., TEXT);
+            label(ui, "用户密码（steamos）", 12.5, MUTED);
+            let width = ui.available_width();
             let mut input = e::TextEdit::singleline(&mut *self.password)
                 .password(true)
                 .id_salt("headset-password")
                 .char_limit(512)
-                .desired_width(form_width(ui.available_width()))
-                .font(FontId::proportional(17.))
-                .margin(e::Margin::symmetric(INPUT_MARGIN, 10))
+                .desired_width(width - 2. * INPUT_MARGIN as f32)
+                .font(FontId::proportional(15.))
+                .margin(e::Margin::symmetric(INPUT_MARGIN, 12))
                 .hint_text(tr("头显 SSH 密码"))
                 .show(ui);
             input.state.clear_undoer();
@@ -1336,13 +1811,20 @@ impl Desk {
                 self.password_hint = false;
             }
             if self.password_hint {
-                label(ui, "请输入头显 SSH 密码。", 14., AMBER);
+                label(ui, "请输入头显 SSH 密码。", 13., AMBER);
             }
-            save_toggle(ui, &mut self.save, 320.)
+            save_toggle(ui, &mut self.save, ui.available_width())
                 .on_hover_text(tr("登录成功后仅保存在此 Windows 账户。"));
+            label(ui, "不保存时下次需重新输入。", 13., MUTED);
             ui.horizontal(|ui| {
+                let width = ui.available_width();
+                let (main_w, side_w) = if self.stored {
+                    ((width - 2. * GAP) / 2., (width - 2. * GAP) / 4.)
+                } else {
+                    ((width - GAP) * 2. / 3., (width - GAP) / 3.)
+                };
                 let login = ui
-                    .add_enabled_ui(!pin_blocked, |ui| button(ui, "登录并继续", 260., true))
+                    .add_enabled_ui(!pin_blocked, |ui| button_h(ui, "登录并继续", main_w, BTN_H, true))
                     .inner;
                 if login {
                     if self.password.is_empty() {
@@ -1354,7 +1836,7 @@ impl Desk {
                         self.start(action);
                     }
                 }
-                if button(ui, "返回", 160., false) {
+                if button(ui, "返回", side_w, false) {
                     self.password_stage = false;
                     self.pending = None;
                     self.password_hint = false;
@@ -1364,7 +1846,7 @@ impl Desk {
                         self.login_error = None;
                     }
                 }
-                if self.stored && button(ui, "忘记凭据", ACTION_WIDTH, false) {
+                if self.stored && button_danger(ui, "忘记凭据", side_w) {
                     self.start("forget");
                 }
             });
@@ -1372,11 +1854,19 @@ impl Desk {
     }
     fn setup_card(&mut self, ui: &mut e::Ui) {
         if self.busy_action == Some("install") {
+            // Stage 3 (index 2) covers both the restart confirmation and
+            // the PC SteamVR check that follows it (and runs alone when
+            // the headset is already current); only claim a dialog is
+            // waiting while the restart modal is actually open.
+            let restart_waiting = self.restart.is_some();
             card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    label(ui, "安装中…", 24., GREEN);
-                });
+                label(ui, "安装中…", 30., GREEN);
+                label(ui, "正在将驱动安装到头显和此电脑。已是最新版本的部分会被跳过。", 13., MUTED);
+                dots(ui, &[(2, "启用 SSH"), (2, "地址与密码输入"), (1, "安装"), (0, "校准")]);
+                // Half a stage for the one in progress, so the bar is
+                // never 0% while work is running nor 100% before it ends.
+                progress_bar(ui, (self.stage as f32 + 0.5) / 6.);
+                label(ui, "下方显示正在进行的步骤。", 13., MUTED);
                 for (i, stage) in [
                     "1. 连接并验证主机 fingerprint",
                     "2. 检查安装和串流状态",
@@ -1385,61 +1875,316 @@ impl Desk {
                     "5. 安装 PC 驱动并配对",
                     "6. 注册后台同步",
                 ].iter().enumerate() {
-                    let mark = if i < self.stage { "✓ " } else if i == self.stage { "… " } else { "· " };
-                    label(ui, &format!("{mark}{}", tr(stage)), 16.,
-                        if i <= self.stage { TEXT } else { MUTED });
+                    let (fill, edge) = if i < self.stage {
+                        (CARD2, C::from_rgb(29, 74, 62))
+                    } else if i == self.stage {
+                        (C::from_rgb(13, 42, 35), GREEN)
+                    } else {
+                        (CARD2, EDGE)
+                    };
+                    e::Frame::new()
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0_f32, edge))
+                        .corner_radius(11.)
+                        .inner_margin(e::Margin::symmetric(15, 13))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(30., 30.), e::Sense::hover());
+                                let painter = ui.painter_at(rect);
+                                let centre = rect.center();
+                                if i < self.stage {
+                                    painter.circle_filled(centre, 15., GREEN_DARK);
+                                    painter.line_segment(
+                                        [centre + vec2(-6., 0.), centre + vec2(-1.5, 4.5)],
+                                        Stroke::new(2.4_f32, GREEN),
+                                    );
+                                    painter.line_segment(
+                                        [centre + vec2(-1.5, 4.5), centre + vec2(7., -4.5)],
+                                        Stroke::new(2.4_f32, GREEN),
+                                    );
+                                } else if i == self.stage {
+                                    painter.circle_filled(centre, 15., GREEN);
+                                    // Spinner arc.
+                                    let t = ui.ctx().input(|input| input.time) as f32;
+                                    let points: Vec<_> = (0..=20)
+                                        .map(|k| {
+                                            let a = t * 6. + k as f32 / 20. * 4.2;
+                                            centre + vec2(a.cos(), a.sin()) * 8.
+                                        })
+                                        .collect();
+                                    painter.add(e::Shape::line(
+                                        points,
+                                        Stroke::new(3_f32, DARK_FG),
+                                    ));
+                                    ui.ctx().request_repaint();
+                                } else {
+                                    painter.circle_filled(centre, 15., C::from_rgb(34, 56, 76));
+                                    painter.text(
+                                        centre + vec2(0., text_dy(14.)),
+                                        Align2::CENTER_CENTER,
+                                        format!("{}", i + 1),
+                                        FontId::proportional(14.),
+                                        FAINT,
+                                    );
+                                }
+                                ui.vertical(|ui| {
+                                    label_bold(ui, stage, 14.5,
+                                        if i < self.stage { GREEN } else { TEXT });
+                                    label(ui, if i < self.stage {
+                                        "已完成"
+                                    } else if i == self.stage && i == 2 && restart_waiting {
+                                        "请在确认对话框中批准"
+                                    } else if i == self.stage {
+                                        "正在执行…"
+                                    } else {
+                                        "等待中"
+                                    }, 12.5, MUTED);
+                                });
+                            });
+                        });
                 }
-                label(ui, "安装过程中无法取消。请勿关闭此窗口。", 14., AMBER);
+                note_box(ui, true, |ui| {
+                    label(ui, "安装过程中无法取消。请勿关闭此窗口。", 13., AMBER);
+                });
             });
         } else if let Some(error) = self.setup_error {
+            // A declined confirmation is not a failure: say so plainly
+            // instead of showing the generic failure screen with its
+            // recovery warnings.
+            let cancelled = error == headset::CANCELLED;
             card(ui, |ui| {
-                label(ui, "安装失败", 24., AMBER);
-                // Show the actual error; only claim "unchanged" when the
-                // failure happened before installation could start.
-                label(ui, error, 15., TEXT);
-                label(
-                    ui,
-                    if matches!(
-                        error,
-                        headset::CONNECT
-                            | headset::AUTH
-                            | headset::TRUST
-                            | headset::CANCELLED
-                    ) {
-                        "尚未开始安装，现有设置未变更。"
-                    } else {
-                        "安装状态可能已变化，请查看操作日志，并查询版本确认当前状态。"
-                    },
-                    15.,
-                    MUTED,
-                );
-                ui.horizontal(|ui| {
-                    if button(ui, "再次尝试", 220., true) {
-                        self.setup_error = None;
-                        self.start("install");
-                    }
-                    if button(ui, "查看操作日志", 220., false) {
-                        self.page = 2;
-                    }
-                    if button(ui, "关闭", 180., false) {
-                        self.setup_error = None;
+                if cancelled {
+                    label(ui, "安装已取消", 30., AMBER);
+                    dots(ui, &[(2, "启用 SSH"), (2, "地址与密码输入"), (0, "安装"), (0, "校准")]);
+                    label(ui, error, 14., TEXT);
+                } else {
+                    label(ui, "安装失败", 30., AMBER);
+                    label(ui, "无法完成安装处理。错误详情可在操作日志中确认。", 13., MUTED);
+                    dots(ui, &[(2, "启用 SSH"), (2, "地址与密码输入"), (3, "安装"), (0, "校准")]);
+                    label(ui, error, 14., TEXT);
+                    error_box(ui, |ui| {
+                        label_bold(ui, "状态取决于失败的步骤。", 13.5, TEXT);
+                        label(ui, "连接、认证或重启确认前失败时，设备设置未变更。安装途中失败时，会尝试恢复到之前的安装，但不保证恢复成功。重试前请用「查询版本」确认当前状态。", 13.5, RED);
+                    });
+                }
+            });
+            if !cancelled {
+                card(ui, |ui| {
+                    label_bold(ui, "执行日志", 16., TEXT);
+                    let start = self.log.len().saturating_sub(6);
+                    for line in self.log.iter().skip(start) {
+                        ui.label(T::new(line.as_str()).size(12.5).monospace().color(log_color(line)));
                     }
                 });
+            }
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 2. * GAP) / 3.;
+                if button_h(ui, "再次尝试", w, BTN_MAIN_H, true) {
+                    self.setup_error = None;
+                    self.start("install");
+                }
+                if button_h(ui, "查看操作日志", w, BTN_MAIN_H, false) {
+                    self.page = 2;
+                }
+                if button_h(ui, "关闭", w, BTN_MAIN_H, false) {
+                    self.setup_error = None;
+                }
             });
         } else if self.setup_done {
             card(ui, |ui| {
-                label(ui, "安装完成", 24., GREEN);
-                label(ui, "在 SteamVR 仪表板中校准", 16., TEXT);
-                label(ui, "2.  在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。", 15., MUTED);
-                ui.horizontal(|ui| {
-                    if button(ui, "查看使用方法", 220., true) {
-                        self.page = 1;
-                    }
-                    if button(ui, "关闭", 180., false) {
-                        self.setup_done = false;
-                    }
+                label(ui, "安装完成", 30., GREEN);
+                label(ui, "头显和此电脑的安装、配对和后台同步（自动同步）注册已完成。接下来是校准。", 13., MUTED);
+                dots(ui, &[(2, "启用 SSH"), (2, "地址与密码输入"), (2, "安装"), (1, "校准")]);
+                if let Some(message) = self.setup_message {
+                    note_box(ui, false, |ui| {
+                        label(ui, message, 13., TEXT);
+                    });
+                }
+            });
+            num_card(ui, "1", false, "重启电脑端 SteamVR（仅当已启动时）",
+                "若安装时电脑端 SteamVR 已启动，请重启。未启动则无需操作。", false);
+            num_card(ui, "2", false, "在 SteamVR 仪表板中校准",
+                "在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。", false);
+            num_card(ui, "3", false, "启动 Steam Link 并确认双手同步",
+                "启动 Steam Link，确认双手均已同步。", false);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - GAP) / 2.;
+                if button_h(ui, "查看使用方法", w, BTN_MAIN_H, true) {
+                    self.page = 1;
+                }
+                if button_h(ui, "关闭", w, BTN_MAIN_H, false) {
+                    self.setup_done = false;
+                    self.setup_message = None;
+                }
+            });
+        }
+    }
+    fn status_card(&self, ui: &mut e::Ui, m: &Monitor) {
+        let (title, hint, accent) = m.prompt();
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width() - 150.);
+                    label(ui, title, 30., accent);
+                    label(ui, hint, 13., MUTED);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(141.);
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Min), |ui| {
+                        label(ui, &m.hz.map(|f| format!("{f:.1} Hz"))
+                            .unwrap_or_else(|| "— Hz".to_owned()), 30., TEXT);
+                    });
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Min), |ui| {
+                        label(ui, "同步发送频率", 11.5, MUTED);
+                    });
                 });
             });
+            station(ui, m);
+            label(ui, "左右手频率为 SteamVR 每秒成功提交的手骨次数，可能与发送频率不同。", 13., MUTED);
+        });
+    }
+    fn summary_card(&mut self, ui: &mut e::Ui, m: &Monitor) {
+        let mut action = None;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                label_bold(ui, "设置", 16., TEXT);
+                tag(ui, "已完成", 0);
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    let pc = match self.pc_state {
+                        pc_manage::State::Missing => tr("未安装").to_owned(),
+                        pc_manage::State::Update | pc_manage::State::Cleanup => {
+                            tr("有更新").to_owned()
+                        }
+                        _ => env!("CARGO_PKG_VERSION").to_owned(),
+                    };
+                    let hmd = match self.headset_version.as_deref() {
+                        None => "—".to_owned(),
+                        Some("none") => tr("未安装").to_owned(),
+                        Some("unknown") => tr("旧版").to_owned(),
+                        Some(v) => v.to_owned(),
+                    };
+                    label(ui, &tr("头显 {} ・ PC {}")
+                        .replacen("{}", &hmd, 1).replacen("{}", &pc, 1), 13., GREEN);
+                });
+            });
+            let ip = if self.address.is_empty() {
+                self.last_address.clone()
+            } else {
+                self.address.clone()
+            };
+            let body = match (ip.is_empty(), m.enabled) {
+                (false, true) => tr("{} 已配对。自动同步已启用。通常只需启动 Steam Link 即可使用。")
+                    .replace("{}", &ip),
+                (false, false) => tr("{} 已配对。自动同步已暂停。恢复后只需启动 Steam Link 即可使用。")
+                    .replace("{}", &ip),
+                (true, true) => tr("已配对。自动同步已启用。通常只需启动 Steam Link 即可使用。").to_owned(),
+                (true, false) => tr("已配对。自动同步已暂停。恢复后只需启动 Steam Link 即可使用。").to_owned(),
+            };
+            label(ui, &body, 13., MUTED);
+            if let Some(a) = self.login_recovery(ui) {
+                action = Some(a);
+            }
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - GAP) / 2.;
+                if button(ui, self.action_label("install"), w, true) {
+                    action = Some("install");
+                }
+                if m.enabled {
+                    if button(ui, "暂停自动同步按钮", w, false) {
+                        action = Some("pc_disable");
+                    }
+                } else if button(ui, "恢复自动同步按钮", w, false) {
+                    action = Some("pc_enable");
+                }
+            });
+        });
+        if let Some(a) = action {
+            self.start(a);
+        }
+    }
+    fn setup_intro(&self, ui: &mut e::Ui) {
+        card(ui, |ui| {
+            label(ui, "需要设置", 30., GREEN);
+            label(ui, "将驱动安装到头显和此电脑并配对。需要几分钟。", 13., MUTED);
+            dots(ui, &[(4, "启用 SSH"), (4, "地址与密码输入"), (0, "安装"), (0, "校准")]);
+        });
+    }
+    fn error_screen(&mut self, ui: &mut e::Ui) {
+        let mut action = None;
+        card(ui, |ui| {
+            label(ui, "无法连接头显", 30., AMBER);
+            let ip = if self.address.is_empty() {
+                self.last_address.clone()
+            } else {
+                self.address.clone()
+            };
+            label(ui, &tr("{} 连接超时。设置未变更。").replace("{}", &ip), 13., MUTED);
+            dots(ui, &[(3, "头显无响应"), (5, "SSH 登录"), (5, "驱动确认"), (5, "配对")]);
+        });
+        card(ui, |ui| {
+            label_bold(ui, "请确认", 16., TEXT);
+            for (left, right) in [
+                ("头显电源与休眠", "请从休眠唤醒"),
+                ("网络", "是否与电脑连接同一局域网"),
+                ("IP 地址", "重启后可能改变"),
+                ("SSH 设置", "开发者模式和 SSH 是否已启用"),
+            ] {
+                ui.horizontal(|ui| {
+                    label(ui, left, 13.5, TEXT);
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        label(ui, right, 12.5, MUTED);
+                    });
+                });
+                ui.separator();
+            }
+            ui.horizontal(|ui| {
+                let width = ui.available_width();
+                if !self.last_address.is_empty() {
+                    let w = (width - GAP) / 2.;
+                    let text = tr("输入上次的 IP 地址（{}）").replace("{}", &self.last_address);
+                    if button_text(ui, &text, w, false) {
+                        self.address = self.last_address.clone();
+                        self.identity_changed();
+                    }
+                    if self.scan.is_some() {
+                        ui.spinner();
+                        label(ui, "正在查找头显…", 13., GREEN);
+                    } else if button(ui, "自动发现", w, false) {
+                        self.discover();
+                    }
+                } else if self.scan.is_some() {
+                    ui.spinner();
+                    label(ui, "正在查找头显…", 13., GREEN);
+                } else if button(ui, "自动发现", width, false) {
+                    self.discover();
+                }
+            });
+            label(ui, "头显的 IP 地址", 12.5, MUTED);
+            let width = ui.available_width();
+            ui.add(
+                e::TextEdit::singleline(&mut self.address)
+                    .desired_width(width - 2. * INPUT_MARGIN as f32)
+                    .hint_text(tr("例如 192.168.1.20"))
+                    .font(FontId::proportional(15.))
+                    .margin(e::Margin::symmetric(INPUT_MARGIN, 12))
+                    .char_limit(15),
+            );
+            self.identity_changed();
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - GAP) / 2.;
+                if button(ui, "重试连接", w, true) {
+                    action = Some(if self.stored && self.save { "query" } else { "probe" });
+                }
+                if button(ui, "查看操作日志", w, false) {
+                    self.page = 2;
+                }
+            });
+            label(ui, "SSH 密码在连接和 fingerprint 确认后输入。已保存时会自动登录。", 13., MUTED);
+        });
+        if let Some(a) = action {
+            self.start(a);
         }
     }
     fn home(&mut self, ui: &mut e::Ui) {
@@ -1451,99 +2196,159 @@ impl Desk {
             self.password_page(ui);
             return;
         }
-        self.setup_card(ui);
+        if self.busy_action == Some("install") || self.setup_error.is_some() || self.setup_done {
+            self.setup_card(ui);
+            return;
+        }
         let m = self.monitor.clone();
-        let (title, hint, accent) = m.prompt();
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width() - 152.);
-                    label(ui, title, 27., accent);
-                    label(ui, hint, 15., MUTED);
-                });
-                ui.vertical(|ui| {
-                    label(ui, &m.hz.map(|f| format!("{f:.1} Hz"))
-                        .unwrap_or_else(|| "— Hz".to_owned()), 25., TEXT);
-                    label(ui, "同步发送频率", 14., MUTED);
-                });
-            });
-            ui.add_space(3.);
-            station(ui, &m);
-            label(ui, "左右手频率为 SteamVR 每秒成功提交的手骨次数，可能与发送频率不同。", 13., MUTED);
-        });
-        self.connection(ui);
-        if m.paired || m.driver {
+        if self.connect_error {
+            self.error_screen(ui);
+            if m.paired || m.driver {
+                self.maintenance(ui);
+            }
+            return;
+        }
+        if m.paired && m.driver {
+            // Setup complete: status, summary, driver management. The
+            // connection card (and its version check) is not shown; the
+            // only version check is in the management heading.
+            self.status_card(ui, &m);
+            self.summary_card(ui, &m);
+            self.maintenance(ui);
+        } else if !m.paired && !m.driver {
+            self.setup_intro(ui);
+            self.connection(ui, true);
+        } else {
+            self.status_card(ui, &m);
+            self.connection(ui, false);
             self.maintenance(ui);
         }
     }
-    fn connection(&mut self, ui: &mut e::Ui) {
+    // Saved-login recovery, shown wherever the connection card or the
+    // setup summary is. Returns an action for the caller to start.
+    fn login_recovery(&mut self, ui: &mut e::Ui) -> Option<&'static str> {
+        let error = self.login_error.filter(|_| self.stored)?;
+        label(
+            ui,
+            if error == headset::TRUST {
+                "主机 fingerprint 与保存的记录不一致。请先删除保存的凭据，再重新连接并确认新的 fingerprint。"
+            } else {
+                "保存的密码可能已失效，请输入新密码，或删除保存的凭据。"
+            },
+            13.,
+            AMBER,
+        );
+        let mut action = None;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - GAP) / 2.;
+            if button(ui, "输入新密码", w, true) {
+                if self.pending.is_none() {
+                    self.pending = Some("query");
+                }
+                self.password_stage = true;
+                self.connect_error = false;
+            }
+            if button_danger(ui, "忘记凭据", w) {
+                action = Some("forget");
+            }
+        });
+        action
+    }
+    fn version_box(&self, ui: &mut e::Ui) {
+        let app = env!("CARGO_PKG_VERSION");
+        let (hmd_text, hmd_tag) = match self.headset_version.as_deref() {
+            None | Some("none") => (tr("仅管理头显").to_owned(), ("未安装", 1)),
+            Some("unknown") => (
+                tr("HMD 驱动：{}（此应用为 {}）")
+                    .replacen("{}", tr("旧版"), 1).replacen("{}", app, 1),
+                ("有更新", 2),
+            ),
+            Some(v) if v == app => (
+                tr("HMD 驱动：{}（此应用为 {}）")
+                    .replacen("{}", v, 1).replacen("{}", app, 1),
+                ("最新", 0),
+            ),
+            Some(v) => (
+                tr("HMD 驱动：{}（此应用为 {}）")
+                    .replacen("{}", v, 1).replacen("{}", app, 1),
+                ("有更新", 2),
+            ),
+        };
+        let (pc_text, pc_tag) = match self.pc_state {
+            pc_manage::State::Current | pc_manage::State::Restart => (
+                tr("PC 驱动：{}").replace("{}", app),
+                ("最新", 0),
+            ),
+            pc_manage::State::Missing => (tr("仅管理电脑").to_owned(), ("未安装", 1)),
+            _ => (tr("仅管理电脑").to_owned(), ("有更新", 2)),
+        };
+        let warn = hmd_tag.1 == 2 || pc_tag.1 == 2;
+        note_box(ui, warn, |ui| {
+            label_bold(ui, "版本确认结果", 13., TEXT);
+            for (text, (tag_text, kind)) in [(hmd_text, hmd_tag), (pc_text, pc_tag)] {
+                ui.horizontal(|ui| {
+                    label(ui, &text, 13.5, TEXT);
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        tag(ui, tag_text, kind);
+                    });
+                });
+                ui.separator();
+            }
+        });
+    }
+    fn connection(&mut self, ui: &mut e::Ui, show_version_check: bool) {
         let mut action = None;
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                label(ui, if self.connect_error { "无法连接头显" } else { "驱动安装与配对" }, 19., TEXT);
-                if let Some(v) = &self.headset_version {
-                    label(ui, &format!("Frame  {}", match v.as_str() {
-                        "none" => tr("未安装"), "unknown" => tr("旧版"), v => v,
-                    }), 14., GREEN);
-                } else if let Some(job) = &self.reconnect {
-                    if job.rx.is_some() {
-                        ui.spinner();
-                        label(ui, "正在自动连接…", 14., GREEN);
-                    } else {
-                        label(ui, "等待头显上线", 14., AMBER);
-                    }
-                } else if self.monitor.paired {
-                    label(ui, "本机已配对", 14., GREEN);
-                }
-            });
-            if self.connect_error {
-                for line in [
-                    "首次使用请在头显的「Steam 设置 ＞ 系统 ＞ 启用开发者模式」中开启，并设置用户密码。",
-                ] {
-                    label(ui, line, 14., MUTED);
-                }
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    label(ui, "首次使用请在头显的「Steam 设置 ＞ 系统 ＞ 启用开发者模式」中开启，并设置用户密码。", 14., MUTED);
-                    if ui.link(T::new(tr("设置方法")).color(GREEN).size(15.)).clicked() {
-                        self.guide = true;
+                label_bold(ui, "连接到头显", 16., TEXT);
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    if let Some(job) = &self.reconnect {
+                        if job.rx.is_some() {
+                            label(ui, "正在自动连接…", 13., GREEN);
+                            ui.spinner();
+                        } else {
+                            label(ui, "等待头显上线", 13., AMBER);
+                        }
+                    } else if self.monitor.paired {
+                        tag(ui, "本机已配对", 0);
                     }
                 });
-            }
-            ui.horizontal(|ui| {
-                if !self.last_address.is_empty()
-                    && button(ui, "上次的 IP 地址", 240., false)
-                {
-                    self.address = self.last_address.clone();
-                    self.identity_changed();
-                }
-                if self.scan.is_some() {
-                    ui.spinner();
-                    label(ui, "正在查找头显…", 14., GREEN);
-                } else if button(ui, "自动发现", 240., false) {
-                    self.discover();
+            });
+            ui.horizontal_wrapped(|ui| {
+                label(ui, "首次使用请在头显的「Steam 设置 ＞ 系统 ＞ 启用开发者模式」中开启，并设置用户密码。", 13., MUTED);
+                if ui.link(T::new(tr("设置方法")).color(GREEN).size(13.)).clicked() {
+                    self.guide = true;
                 }
             });
-            label(ui, "头显的 IP 地址", 14., MUTED);
+            if self.scan.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    label(ui, "正在查找头显…", 13., GREEN);
+                });
+            } else if button(ui, "自动发现", ui.available_width(), false) {
+                self.discover();
+            }
+            label(ui, "头显的 IP 地址", 12.5, MUTED);
+            let width = ui.available_width();
             ui.add(
                 e::TextEdit::singleline(&mut self.address)
-                    .desired_width(form_width(ui.available_width()))
-                    .hint_text(tr("头显 IP 地址"))
-                    .font(FontId::proportional(17.))
-                    .margin(e::Margin::symmetric(INPUT_MARGIN, 10))
+                    .desired_width(width - 2. * INPUT_MARGIN as f32)
+                    .hint_text(tr("例如 192.168.1.20"))
+                    .font(FontId::proportional(15.))
+                    .margin(e::Margin::symmetric(INPUT_MARGIN, 12))
                     .char_limit(15),
             );
             self.identity_changed();
             if let Some(hits) = &self.results {
                 if hits.is_empty() {
-                    label(ui, "未发现头显，可手动输入 IP。", 14., AMBER);
+                    label(ui, "未发现头显，可手动输入 IP。", 13., AMBER);
                 } else if hits.len() > 1 || self.identity.is_none() || !hits[0].1.current() {
                     let mut chosen = None;
                     let width = (ui.available_width() - GAP) / 2.;
                     for row in hits.chunks(2) {
                         ui.horizontal(|ui| {
                             for &(ip, source) in row {
-                                let name = format!("{}  ·  {}", ip, tr(source.label()));
+                                let name = format!("{} ・ {}", ip, tr(source.label()));
                                 if choice(ui, vec2(width, ROW_HEIGHT), &name,
                                     Some(ip) == self.identity, false).clicked() {
                                     chosen = Some(ip);
@@ -1557,60 +2362,35 @@ impl Desk {
                     }
                 }
             }
+            if let Some(a) = self.login_recovery(ui) {
+                action = Some(a);
+            }
+            // Main button full width; version check is a secondary button
+            // here only when driver management (with its own check in the
+            // heading) is not on screen.
             if self.checked {
-                let hmd = match self.headset_version.as_deref() {
-                    None | Some("none") => tr("未安装"),
-                    Some("unknown") => tr("有更新"),
-                    Some(v) if v == env!("CARGO_PKG_VERSION") => tr("最新"),
-                    Some(_) => tr("有更新"),
-                };
-                let pc = match self.pc_state {
-                    pc_manage::State::Current => tr("最新"),
-                    pc_manage::State::Missing => tr("未安装"),
-                    _ => tr("有更新"),
-                };
-                label(ui, &format!("HMD  {}    PC  {}", hmd, pc), 16., GREEN);
-                label(ui, "已是最新版本的部分会被跳过。", 14., MUTED);
-            }
-            if let Some(error) = self.login_error.filter(|_| self.stored) {
-                label(
-                    ui,
-                    if error == headset::TRUST {
-                        "主机 fingerprint 与保存的记录不一致。请先删除保存的凭据，再重新连接并确认新的 fingerprint。"
-                    } else {
-                        "保存的密码可能已失效，请输入新密码，或删除保存的凭据。"
-                    },
-                    14.,
-                    AMBER,
-                );
-                ui.horizontal(|ui| {
-                    if button(ui, "输入新密码", 220., true) {
-                        if self.pending.is_none() {
-                            self.pending = Some("query");
-                        }
-                        self.password_stage = true;
-                    }
-                    if button(ui, "忘记凭据", 220., false) {
-                        action = Some("forget");
-                    }
-                });
-            }
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 20.) / 3.;
-                if button(ui, if self.connect_error { "重试连接" } else { "连接头显" }, w, false) {
-                    action = Some(if self.stored && self.save { "query" } else { "probe" });
-                }
-                if button(ui, self.action_label("install"), w, true) {
+                if button_main(ui, self.action_label("install"),
+                    Some("已是最新版本的部分会被跳过"), ui.available_width()) {
                     action = Some("install");
                 }
-                if button(ui, "查询版本", w, false) {
-                    action = Some("query");
-                }
-            });
-            if self.connect_error {
-                label(ui, "SSH 密码在连接和 fingerprint 确认后输入。已保存时会自动登录。", 14., MUTED);
+            } else if button_main(ui, "连接头显",
+                Some("连接并确认 fingerprint 后输入 SSH 密码"), ui.available_width()) {
+                action = Some(if self.stored && self.save { "query" } else { "probe" });
             }
-            label(ui, "电脑 SteamVR 可保持关闭。若正在运行，安装后请重启。头显 SteamVR 会在确认后重启。", 14., MUTED);
+            if show_version_check && button(ui, "查询版本", ui.available_width(), false) {
+                action = Some("query");
+            }
+            if self.checked {
+                self.version_box(ui);
+            }
+            let note = if self.checked {
+                format!("{} {}", tr("已是最新版本的部分会被跳过。"),
+                    tr("电脑 SteamVR 可保持关闭。头显 SteamVR 会在确认后重启。保存的密码仅保存在此 Windows 账户。"))
+            } else {
+                tr("电脑 SteamVR 可保持关闭。头显 SteamVR 会在确认后重启。保存的密码仅保存在此 Windows 账户。")
+                    .to_owned()
+            };
+            label(ui, &note, 13., MUTED);
         });
         if let Some(a) = action {
             self.start(a);
@@ -1620,107 +2400,112 @@ impl Desk {
         use pc_manage::State;
         let state = self.pc_state;
         let mut action = None;
-        ui.horizontal(|ui| {
-            label(ui, "驱动管理", 19., TEXT);
-            ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
-                if button(ui, "查询版本", 240., false) {
-                    action = Some("query");
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                label_bold(ui, "驱动管理", 16., TEXT);
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    // The single version check for this state.
+                    if button_outline(ui, "查询版本", 210., BTN_SMALL_H, BTN, TEXT, EDGE) {
+                        action = Some("query");
+                    }
+                });
+            });
+            ui.columns(2, |cols| {
+                for (i, ui) in cols.iter_mut().enumerate() {
+                    let pc = i == 1;
+                    subcard(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            label_bold(ui, if pc { "仅管理电脑" } else { "仅管理头显" }, 15., TEXT);
+                            ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                                if pc {
+                                    label(ui, state.label(), 13., match state {
+                                        State::Current => GREEN,
+                                        State::Missing => MUTED,
+                                        _ => AMBER,
+                                    });
+                                } else if let Some(v) = &self.headset_version {
+                                    label(ui, match v.as_str() {
+                                        "none" => "未安装", "unknown" => "旧版", s => s,
+                                    }, 13., GREEN);
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - GAP) / 2.;
+                            let update = if pc {
+                                state == State::Update
+                            } else {
+                                matches!(self.headset_version.as_deref(),
+                                    Some(v) if v != "none" && v != env!("CARGO_PKG_VERSION"))
+                            };
+                            if button(ui, "安装 / 更新", w, update) {
+                                action = Some(if pc { "pc_install" } else { "frame_install" });
+                            }
+                            if button_danger(ui, "卸载驱动", w) {
+                                action = Some(if pc { "pc_remove" } else { "frame_remove" });
+                            }
+                        });
+                        // Only claim enabled/disabled when the state is
+                        // known: PC from its registration, HMD from a
+                        // version query. Unknown HMD state points at the
+                        // version check in the heading instead of toggling.
+                        let (toggle, toggle_action): (&str, Option<&'static str>) = if pc {
+                            match state {
+                                State::Missing => ("未安装", None),
+                                State::Cleanup => ("待清理", None),
+                                _ if self.monitor.enabled => {
+                                    ("驱动已启用", Some("pc_disable"))
+                                }
+                                _ => ("驱动已禁用", Some("pc_enable")),
+                            }
+                        } else {
+                            match self.headset_version.as_deref() {
+                                None => ("启用状态未确认", None),
+                                Some("none") => ("未安装", None),
+                                Some(_) if self.disabled => {
+                                    ("驱动已禁用", Some("frame_enable"))
+                                }
+                                Some(_) => ("驱动已启用", Some("frame_disable")),
+                            }
+                        };
+                        let (fill, fg, border) = match toggle {
+                            "驱动已启用" => (C::from_rgb(13, 42, 35), GREEN, GREEN),
+                            "驱动已禁用" => {
+                                (C::from_rgb(42, 31, 13), C::from_rgb(245, 181, 68),
+                                 C::from_rgb(245, 181, 68))
+                            }
+                            _ => (BTN, MUTED, EDGE),
+                        };
+                        let clicked = ui
+                            .add_enabled_ui(toggle_action.is_some(), |ui| {
+                                button_outline(ui, toggle, ui.available_width(), BTN_H,
+                                    fill, fg, border)
+                            })
+                            .inner;
+                        if clicked {
+                            action = toggle_action;
+                        }
+                        let hint = if !pc {
+                            "仅玩一体机时使用。卸载保留本项目校准。"
+                        } else {
+                            match state {
+                                State::Restart => "请重启电脑 SteamVR 以加载更新。",
+                                State::Cleanup => "退出电脑 SteamVR 后再次卸载。",
+                                _ => "无需连接头显，保留配对和校准。",
+                            }
+                        };
+                        label(ui, hint, 13.,
+                            if matches!(state, State::Restart | State::Cleanup) && pc {
+                                AMBER
+                            } else {
+                                MUTED
+                            });
+                    });
                 }
             });
+            // Note inside the card, left-aligned with the card content.
+            label(ui, "禁用后驱动、校准值和配对仍保留。禁用 HMD 后也不会向 PC 发送补偿。仅禁用 PC 时，头显单独使用仍可补偿。", 13., MUTED);
         });
-        ui.columns(2, |cols| {
-            for (i, ui) in cols.iter_mut().enumerate() {
-                let pc = i == 1;
-                card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        label(ui, if pc { "仅管理电脑" } else { "仅管理头显" }, 18., TEXT);
-                        ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
-                            if pc {
-                                label(ui, state.label(), 14., match state {
-                                    State::Current => GREEN,
-                                    State::Missing => MUTED,
-                                    _ => AMBER,
-                                });
-                            } else if let Some(v) = &self.headset_version {
-                                label(ui, match v.as_str() {
-                                    "none" => "未安装", "unknown" => "旧版", s => s,
-                                }, 14., MUTED);
-                            }
-                        });
-                    });
-                    let runtime = if pc {
-                        self.pc_runtime.as_str()
-                    } else {
-                        self.frame_runtime.as_ref().map_or("—", |(v, _)| v.as_str())
-                    };
-                    let runtime = if runtime == "unknown" { tr("未知") } else { runtime };
-                    label(ui, &format!("{}  {runtime}",
-                        tr(if pc { "电脑 SteamVR" } else { "头显 SteamVR" })), 14., MUTED);
-                    ui.horizontal(|ui| {
-                        let width = ui.available_width() - GAP;
-                        if button(ui, "安装 / 更新", width * 0.55,
-                            pc && state == State::Update) {
-                            action = Some(if pc { "pc_install" } else { "frame_install" });
-                        }
-                        if button_color(ui, "卸载驱动", width * 0.45,
-                            C::from_rgb(74, 36, 48), C::from_rgb(243, 184, 198)) {
-                            action = Some(if pc { "pc_remove" } else { "frame_remove" });
-                        }
-                    });
-                    // Only claim enabled/disabled when the state is known:
-                    // PC from its registration, HMD from a version query.
-                    // Unknown HMD state offers a query instead of a toggle.
-                    let (toggle, toggle_action): (&str, Option<&'static str>) = if pc {
-                        match state {
-                            State::Missing => ("未安装", None),
-                            State::Cleanup => ("待清理", None),
-                            _ if self.monitor.enabled => {
-                                ("驱动已启用", Some("pc_disable"))
-                            }
-                            _ => ("驱动已禁用", Some("pc_enable")),
-                        }
-                    } else {
-                        match self.headset_version.as_deref() {
-                            None => ("启用状态未确认 · 点击查询", Some("query")),
-                            Some("none") => ("未安装", None),
-                            Some(_) if self.disabled => {
-                                ("驱动已禁用", Some("frame_enable"))
-                            }
-                            Some(_) => ("驱动已启用", Some("frame_disable")),
-                        }
-                    };
-                    let (fill, fg) = match toggle {
-                        "驱动已启用" => (C::from_rgb(13, 42, 35), GREEN),
-                        "驱动已禁用" => (C::from_rgb(58, 47, 20), AMBER),
-                        _ => (EDGE, MUTED),
-                    };
-                    let clicked = ui
-                        .add_enabled_ui(toggle_action.is_some(), |ui| {
-                            button_color(ui, toggle, ui.available_width(), fill, fg)
-                        })
-                        .inner;
-                    if clicked {
-                        action = toggle_action;
-                    }
-                    let hint = if !pc {
-                        "仅玩一体机时使用。卸载保留本项目校准。"
-                    } else {
-                        match state {
-                            State::Restart => "请重启电脑 SteamVR 以加载更新。",
-                            State::Cleanup => "退出电脑 SteamVR 后再次卸载。",
-                            _ => "无需连接头显，保留配对和校准。",
-                        }
-                    };
-                    label(ui, hint, 14.,
-                        if matches!(state, State::Restart | State::Cleanup) && pc {
-                            AMBER
-                        } else {
-                            MUTED
-                        });
-                });
-            }
-        });
-        label(ui, "禁用后驱动、校准值和配对仍保留。禁用 HMD 后也不会向 PC 发送补偿。仅禁用 PC 时，头显单独使用仍可补偿。", 14., MUTED);
         if let Some(a) = action {
             self.start(a);
         }
@@ -1749,122 +2534,82 @@ impl Desk {
     }
     fn log_view(&mut self, ui: &mut e::Ui) {
         card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                label(ui, "执行日志", 20., TEXT);
-                if button(ui, "复制日志", 126., true) {
-                    let mut lines = vec![
-                        format!("Frame Finger Tuning {}", env!("CARGO_PKG_VERSION")),
-                        format!(
-                            "{} | driver={} paired={} sync={} received={} submitted={} relay_hz={}",
-                            self.versions(),
-                            self.monitor.driver,
-                            self.monitor.paired,
-                            self.monitor.enabled,
-                            self.monitor.received,
-                            self.monitor.hands,
-                            self.monitor.hz.unwrap_or(0.)
-                        ),
-                    ];
-                    lines.push(format!(
-                        "Relay direct={:?} missed={} mode={}",
-                        self.monitor.direct, self.monitor.missed, self.monitor.mode
-                    ));
-                    lines.push(format!(
-                        "SteamVR submissions L={} R={}",
-                        hz_text(self.monitor.hand_hz[0]),
-                        hz_text(self.monitor.hand_hz[1])
-                    ));
-                    let [held, expired, gap] = self.monitor.gaps;
-                    lines.push(format!(
-                        "Relay held_ticks={held} expirations={expired} max_gap_ms={gap}"
-                    ));
-                    let history = self.log.clone();
-                    let (tx, rx) = mpsc::channel();
-                    self.copy_pending = Some(rx);
-                    let ctx = ui.ctx().clone();
-                    thread::spawn(move || {
-                        lines.extend(driver_info::snapshot_lines());
-                        lines.extend(history);
-                        let _ = tx.send(lines.join("\r\n"));
-                        ctx.request_repaint();
-                    });
-                }
-                if ui
-                    .add_enabled_ui(self.busy.is_none(), |ui| {
-                        button(ui, "重新检查插件", 168., false)
-                    })
-                    .inner
-                {
-                    self.check_drivers();
-                }
-                if button(ui, "清空", 96., false) {
-                    self.log.clear();
-                }
+            ui.horizontal(|ui| {
+                label_bold(ui, "执行日志", 16., TEXT);
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    label(ui, "本次会话", 13., MUTED);
+                });
             });
-            label(ui, &self.versions(), 15., GREEN);
-            label(
-                ui,
-                "仅记录本次操作，不包含 IP、密码或配对密钥。",
-                14.,
-                MUTED,
-            );
-            for line in self.log.iter().rev() {
-                let color = if line.contains("rc=") && !line.contains("[ok ") {
-                    AMBER
-                } else if line.contains("Frame ·") {
-                    MUTED
-                } else {
-                    TEXT
-                };
-                label(ui, line, 15., color);
+            label(ui, "仅记录本次操作，不包含 IP、密码或配对密钥。", 13., MUTED);
+            for line in &self.log {
+                ui.label(T::new(line.as_str()).size(12.5).monospace().color(log_color(line)));
             }
         });
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 2. * GAP) / 3.;
+            if button(ui, "复制日志", w, true) {
+                let mut lines = vec![
+                    format!("Frame Finger Tuning {}", env!("CARGO_PKG_VERSION")),
+                    format!(
+                        "{} | driver={} paired={} sync={} received={} submitted={} relay_hz={}",
+                        self.versions(),
+                        self.monitor.driver,
+                        self.monitor.paired,
+                        self.monitor.enabled,
+                        self.monitor.received,
+                        self.monitor.hands,
+                        self.monitor.hz.unwrap_or(0.)
+                    ),
+                ];
+                lines.push(format!(
+                    "Relay direct={:?} missed={} mode={}",
+                    self.monitor.direct, self.monitor.missed, self.monitor.mode
+                ));
+                lines.push(format!(
+                    "SteamVR submissions L={} R={}",
+                    hz_text(self.monitor.hand_hz[0]),
+                    hz_text(self.monitor.hand_hz[1])
+                ));
+                let [held, expired, gap] = self.monitor.gaps;
+                lines.push(format!(
+                    "Relay held_ticks={held} expirations={expired} max_gap_ms={gap}"
+                ));
+                let history = self.log.clone();
+                let (tx, rx) = mpsc::channel();
+                self.copy_pending = Some(rx);
+                let ctx = ui.ctx().clone();
+                thread::spawn(move || {
+                    lines.extend(driver_info::snapshot_lines());
+                    lines.extend(history);
+                    let _ = tx.send(lines.join("\r\n"));
+                    ctx.request_repaint();
+                });
+            }
+            let check = ui
+                .add_enabled_ui(self.busy.is_none(), |ui| button(ui, "重新检查插件", w, false))
+                .inner;
+            if check {
+                self.check_drivers();
+            }
+            if button(ui, "清空", w, false) {
+                self.log.clear();
+            }
+        });
+        label(ui, "「重新检查插件」会检查可能影响输入的 SteamVR 插件注册与加载情况。即使检测到，也不代表一定冲突。", 13., MUTED);
     }
     fn help(&mut self, ui: &mut e::Ui) {
-        for (title, items) in [
-            (
-                "第一次使用",
-                [
-                    "1.  电脑 SteamVR 可保持关闭。选择头显 IP，填写密码并点击「一键安装」。",
-                    "安装无需唤醒手柄或收起面板。参考姿态未就绪时会自动重试。",
-                    "2.  在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。",
-                    "3.  收起面板并连接 Steam Link。状态显示双手同步即可进游戏。",
-                ].as_slice(),
-            ),
-            (
-                "后台运行与多链路",
-                [
-                    "配对成功后，SteamVR 自动启动后台同步。只有手动打开本程序才显示首页。",
-                    "保存凭据后，打开本程序会自动连接上次配对的头显。两端已安装时显示「一键升级」。",
-                    "同一台头显可能显示多个地址。选可用的地址即可，不必为每条链路配对。",
-                    "禁用保留设置。卸载会删除本机配对，仅保留本项目校准。",
-                ].as_slice(),
-            ),
-            (
-                "手指不动或读数为空",
-                [
-                    "若提示等待参考姿态，请保持头显调校应用运行。点「查询版本」，再复制「执行日志」。",
-                    "请唤醒两只手柄。仪表板打开后停止同步时，请点击「一键升级」。",
-                    "若自动同步已暂停，回到首页恢复。更换网络后可重新配对。",
-                    "— 表示暂无统计，0 Hz 表示暂无有效手骨帧。目标为 100 Hz。",
-                ].as_slice(),
-            ),
-            (
-                "校准不舒服",
-                [
-                    "无名指与小指一起动？在头显点「分指校准」，无名指稍靠上，小指稍靠下。",
-                    "拇指末节跟随三分区弯曲，Steam 键加深弯曲，View／菜单键让末节伸直。",
-                    "要恢复原生效果，请在头显同时关闭补偿和手骨映射。",
-                ].as_slice(),
-            ),
-        ] {
-            card(ui, |ui| {
-                label(ui, title, 18., GREEN);
-                for line in items {
-                    label(ui, line, 15., TEXT);
-                }
-            });
-        }
+        num_card(ui, "1", false, "安装驱动",
+            "在首页输入头显 IP 地址和 SSH 密码，选择「一键安装」。电脑 SteamVR 可保持关闭，头显 SteamVR 会在确认后重启。", false);
+        num_card(ui, "2", false, "校准手指",
+            "在 SteamVR 仪表板开启补偿，依次记录张开状态和握紧状态。无名指与小指一起动时，再做分指校准。食指轻触扳机、中指轻触握把是基准姿势。", false);
+        num_card(ui, "3", false, "开始游戏",
+            "关闭两端仪表板并连接 Steam Link。首页显示双手同步即准备完成，此窗口可以关闭。", false);
+        num_card(ui, "?", true, "遇到问题时",
+            "手指不动或读数为空时，请唤醒两只手柄并关闭仪表板。单手同步时检查另一只手柄电源。候选地址有多个时优先上次的连接。仍无法解决时，复制操作日志并附上复现步骤报告。", false);
+        num_card(ui, "i", false, "后台运行与多链路",
+            "配对成功后，SteamVR 自动启动后台同步。只有手动打开本程序才显示首页。同一台头显可能显示多个地址，选可用的地址即可，不必为每条链路配对。保存凭据后，打开本程序会自动连接上次配对的头显。", false);
+        num_card(ui, "i", false, "校准不舒服",
+            "无名指与小指一起动？在头显点「分指校准」，无名指稍靠上，小指稍靠下。拇指末节跟随三分区弯曲，Steam 键加深弯曲，View／菜单键让末节伸直。要恢复原生效果，请在头显同时关闭补偿和手骨映射。— 表示暂无统计，0 Hz 表示暂无有效手骨帧，目标为 100 Hz。", false);
     }
 }
 impl eframe::App for Desk {
@@ -1894,19 +2639,28 @@ impl eframe::App for Desk {
             },
         ));
         e::CentralPanel::default()
-            .frame(e::Frame::new().fill(BG).inner_margin(26))
+            .frame(e::Frame::new().fill(BG).inner_margin(22))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     logo(ui);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
-                        label(ui, "Frame 指尖调校", 24., TEXT);
-                        label(ui, "STEAM FRAME     /     PCVR", 12., MUTED);
+                        label_bold(ui, "Frame 指尖调校", 21., TEXT);
+                        label(ui, "STEAM FRAME / PCVR", 11.5, MUTED);
                     });
                     ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
-                        label(ui, concat!("v", env!("CARGO_PKG_VERSION")), 14., MUTED);
-                        for (code, name) in [("ja", "日本語"), ("zh", "中文"), ("en", "English")] {
-                            if button(ui, name, 92., language::code() == code)
+                        label(ui, concat!("v", env!("CARGO_PKG_VERSION")), 12.5, MUTED);
+                        for (code, name, width) in
+                            [("ja", "日本語", 74.), ("zh", "中文", 62.), ("en", "English", 86.)]
+                        {
+                            let selected = language::code() == code;
+                            let clicked = if selected {
+                                button_outline(ui, name, width, LANG_H,
+                                    C::from_rgb(13, 42, 35), GREEN, GREEN)
+                            } else {
+                                button_h(ui, name, width, LANG_H, false)
+                            };
+                            if clicked
                                 && self.preview.is_none()
                             {
                                 if language::set(code).is_ok() {
@@ -1926,10 +2680,11 @@ impl eframe::App for Desk {
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
                     for (i, name) in ["首页", "快速帮助", "执行日志"].iter().enumerate() {
-                        if button(
+                        if button_h(
                             ui,
                             name,
-                            (ui.available_width() - 10. * (2 - i) as f32) / (3 - i) as f32,
+                            (ui.available_width() - GAP * (2 - i) as f32) / (3 - i) as f32,
+                            TAB_H,
                             self.page == i,
                         ) {
                             self.page = i;
@@ -1970,19 +2725,24 @@ impl eframe::App for Desk {
                         label(ui, &self.owners.join("  /  "), 14., TEXT);
                     });
                 }
+                let setup_screen = self.page == 0
+                    && (self.busy_action == Some("install")
+                        || self.setup_error.is_some()
+                        || self.setup_done);
                 if let Some((t, c, end)) = &self.notice {
-                    if self.busy.is_some() || Instant::now() < *end {
+                    if !setup_screen && (self.busy.is_some() || Instant::now() < *end) {
                         e::Frame::new()
-                            .inner_margin(10)
-                            .fill(EDGE)
-                            .corner_radius(8.)
+                            .inner_margin(e::Margin::symmetric(14, 10))
+                            .fill(BTN)
+                            .stroke(Stroke::new(1.0_f32, EDGE))
+                            .corner_radius(10.)
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
                                     if self.busy.is_some() {
                                         ui.spinner();
                                     }
-                                    label(ui, t, 15., *c);
+                                    label(ui, t, 14., *c);
                                 });
                             });
                     }
@@ -1990,9 +2750,10 @@ impl eframe::App for Desk {
                 e::ScrollArea::vertical()
                     .id_salt(self.page)
                     .auto_shrink([false, false])
+                    .stick_to_bottom(self.page == 2)
                     .show(ui, |ui| {
                         ui.add_enabled_ui(
-                            (self.busy.is_none() || self.page == 2) && self.confirm.is_none(),
+                            (self.busy.is_none() || self.page == 2) && self.confirm.is_none() && self.restart.is_none(),
                             |ui| match self.page {
                                 0 => self.home(ui),
                                 1 => self.help(ui),
@@ -2011,41 +2772,35 @@ impl eframe::App for Desk {
             let id = e::Id::new("restart-headset");
             e::Modal::new(id)
                 .area(e::Modal::default_area(id).fade_in(false))
-                .backdrop_color(C::from_black_alpha(165))
+                .backdrop_color(C::from_black_alpha(184))
                 .frame(
                     e::Frame::new()
-                        .fill(PANEL)
-                        .stroke(Stroke::new(1.0_f32, EDGE))
-                        .inner_margin(22)
-                        .corner_radius(14.),
+                        .fill(C::from_rgb(19, 32, 47))
+                        .stroke(Stroke::new(1.0_f32, C::from_rgb(44, 74, 99)))
+                        .inner_margin(26)
+                        .corner_radius(16.),
                 )
                 .show(ctx, |ui| {
-                    ui.set_width(490.);
-                    label(ui, "确认重启头显 SteamVR", 23., TEXT);
-                    ui.add_space(5.);
-                    label(
-                        ui,
-                        "安装或升级会重启头显上的 SteamVR。请先保存游戏进度。",
-                        17.,
-                        TEXT,
-                    );
+                    ui.set_width(468.);
+                    label_bold(ui, "确认重启头显 SteamVR", 19., TEXT);
+                    label(ui, "安装需要重启头显上的 SteamVR，串流会中断。", 13.5, MUTED);
                     if *blocked {
                         label(
                             ui,
                             "检测到 SteamVR 安全模式封锁。确认安装后仅尝试恢复本驱动。",
-                            16.,
+                            13.5,
                             AMBER,
                         );
                     }
                     if *streaming {
-                        label(ui, "串流正在进行，继续会断开本次连接。", 16., AMBER);
+                        label(ui, "串流正在进行，继续会断开本次连接。", 13.5, AMBER);
                     }
-                    ui.add_space(8.);
                     ui.horizontal(|ui| {
-                        if button(ui, "取消", 145., false) {
+                        let w = (ui.available_width() - GAP) / 2.;
+                        if button(ui, "取消", w, false) {
                             answer = Some(false);
                         }
-                        if button(ui, "确认安装并重启", 310., true) {
+                        if button(ui, "重启并继续", w, true) {
                             answer = Some(true);
                         }
                     });
@@ -2056,48 +2811,91 @@ impl eframe::App for Desk {
                 }
             }
         }
-        if let Some(act) = self.confirm {
-            e::Window::new(tr("确认操作"))
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .collapsible(false)
-                .default_width(480.)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.set_max_width(480.);
-                    let confirm_title = match act {
-                        "frame_remove" => tr("卸载 HMD 驱动吗？").to_owned(),
-                        "pc_remove" => tr("卸载 PC 驱动吗？").to_owned(),
-                        _ => tr("确定要{}吗？").replace("{}", tr(operation(act))),
-                    };
-                    label(ui, &confirm_title, 18., TEXT);
-                    label(
-                        ui,
-                        match act {
-                            "forget"=>"仅删除当前地址保存在 Windows 中的 SSH 凭据。",
-                            "pc_remove"=>"仅删除 PC 驱动，HMD 保持不变。",
-                            "frame_remove"=>"仅删除 HMD 驱动，PC 保持不变。",
-                            _=>"将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。仅保留本项目校准，清除上游旧配置。",
-                        },
-                        15.,
-                        AMBER,
-                    );
-                    if matches!(act, "frame_remove" | "pc_remove") {
-                        label(ui, &format!("{} {}", tr("将删除的内容："),
-                            tr(if act == "frame_remove" { "HMD 驱动注册" }
-                               else { "PC 驱动和自动同步注册" })), 15., TEXT);
-                        label(ui, &format!("{} {}", tr("将保留的内容："),
-                            tr(if act == "frame_remove" { "校准值、PC 驱动和配对" }
-                               else { "校准值、HMD 驱动和配对" })), 15., TEXT);
-                    }
-                    ui.horizontal(|ui| {
-                        if button(ui, "取消", 120., false) {
-                            self.confirm = None
+        if let Some(act) = self.confirm.filter(|_| self.restart.is_none()) {
+            if ctx.input(|i| i.key_pressed(e::Key::Escape)) {
+                self.confirm = None;
+            } else {
+                let mut answer = None;
+                let id = e::Id::new("confirm-action");
+                e::Modal::new(id)
+                    .area(e::Modal::default_area(id).fade_in(false))
+                    .backdrop_color(C::from_black_alpha(184))
+                    .frame(
+                        e::Frame::new()
+                            .fill(C::from_rgb(19, 32, 47))
+                            .stroke(Stroke::new(1.0_f32, C::from_rgb(44, 74, 99)))
+                            .inner_margin(26)
+                            .corner_radius(16.),
+                    )
+                    .show(ctx, |ui| {
+                        ui.set_width(468.);
+                        let title = match act {
+                            "frame_remove" => tr("卸载 HMD 驱动吗？").to_owned(),
+                            "pc_remove" => tr("卸载 PC 驱动吗？").to_owned(),
+                            "forget" => tr("删除保存的信息吗？").to_owned(),
+                            "uninstall" => tr("卸载双端驱动吗？").to_owned(),
+                            _ => tr("确定要{}吗？").replace("{}", tr(operation(act))),
+                        };
+                        label_bold(ui, &title, 19., TEXT);
+                        label(
+                            ui,
+                            match act {
+                                "forget" => "仅删除当前地址保存在 Windows 中的 SSH 凭据。",
+                                "pc_remove" => "仅删除 PC 驱动，HMD 保持不变。",
+                                "frame_remove" => "仅删除 HMD 驱动，PC 保持不变。",
+                                _ => "将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。仅保留本项目校准，清除上游旧配置。",
+                            },
+                            13.5,
+                            MUTED,
+                        );
+                        let (removed, kept, warnings): (&str, &str, &[&str]) = match act {
+                            "frame_remove" => (
+                                "HMD 驱动注册",
+                                "校准值、PC 驱动和配对",
+                                &["头显 SteamVR 将重启，串流会断开", "不影响与其他电脑的配对"],
+                            ),
+                            "pc_remove" => (
+                                "PC 驱动和自动同步注册",
+                                "校准值、HMD 驱动和配对",
+                                &["同步将停止，重启电脑 SteamVR 后生效", "不影响与其他电脑的配对"],
+                            ),
+                            "forget" => (
+                                "此地址保存的 SSH 登录信息和 fingerprint 记录",
+                                "驱动、校准值和配对",
+                                &[],
+                            ),
+                            _ => (
+                                "双端驱动、本机配对和所选地址的凭据",
+                                "校准值",
+                                &["头显 SteamVR 将重启，串流会断开"],
+                            ),
+                        };
+                        label(ui, &format!("{} {}", tr("将删除的内容："), tr(removed)), 13.5, TEXT);
+                        label(ui, &format!("{} {}", tr("将保留的内容："), tr(kept)), 13.5, TEXT);
+                        for warning in warnings {
+                            label(ui, &format!("・{}", tr(warning)), 13.5, AMBER);
                         }
-                        if button(ui, "确认", 120., true) {
-                            self.start(act)
-                        }
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - GAP) / 2.;
+                            if button(ui, "取消", w, false) {
+                                answer = Some(false);
+                            }
+                            let confirm_label = match act {
+                                "frame_remove" | "pc_remove" => "卸载驱动",
+                                "forget" => "忘记凭据",
+                                _ => "一键卸载",
+                            };
+                            if button_danger(ui, confirm_label, w) {
+                                answer = Some(true);
+                            }
+                        });
                     });
-                });
+                match answer {
+                    Some(true) => self.start(act),
+                    Some(false) => self.confirm = None,
+                    None => {}
+                }
+            }
         }
         if let Some(path) = &self.preview {
             self.frames += 1;
@@ -2133,7 +2931,12 @@ pub fn open(args: &[String]) -> io::Result<()> {
         || (preview.is_some()
             && args
                 .get(5)
-                .is_some_and(|x| matches!(x.as_str(), "results" | "update")));
+                .is_some_and(|x| matches!(x.as_str(), "results" | "update" | "checked")));
+    let demo = if preview.is_some() {
+        args.get(5).map(|x| x.as_str()).unwrap_or("")
+    } else {
+        ""
+    };
     if preview.is_some() {
         language::init(args.get(4).map(|v| v.as_str()).unwrap_or("zh"));
     } else {
@@ -2173,7 +2976,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
     } else {
         (Monitor::read(&pc_dir()?, &mut counters), String::new())
     };
-    if preview.is_some() && args.get(5).is_some_and(|x| x == "first") {
+    if matches!(demo, "first" | "checked" | "guide" | "password" | "error") {
         m = Monitor {
             installed: true,
             ..Default::default()
@@ -2261,6 +3064,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 connect_error: false,
                 setup_done: false,
                 setup_error: None,
+                setup_message: None,
                 login_error: None,
                 verified: None,
                 password_hint: false,
@@ -2279,6 +3083,44 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 frames: 0,
             };
             desk.restore_pair();
+            match demo {
+                "guide" => desk.guide = true,
+                "password" => {
+                    desk.address = "192.168.1.20".into();
+                    desk.identity = Some(Ipv4Addr::new(192, 168, 1, 20));
+                    desk.password_stage = true;
+                    desk.save = true;
+                }
+                "checked" => {
+                    desk.identity = Some(Ipv4Addr::new(192, 168, 1, 20));
+                    desk.checked = true;
+                    desk.headset_version = Some("1.1.2".into());
+                }
+                "installing" => {
+                    desk.busy_action = Some("install");
+                    desk.stage = 3;
+                }
+                "done" => desk.setup_done = true,
+                "failed" => {
+                    desk.setup_error = Some(headset::CONNECT);
+                    desk.record("安装失败");
+                }
+                "error" => {
+                    desk.address = "192.168.1.20".into();
+                    desk.identity = Some(Ipv4Addr::new(192, 168, 1, 20));
+                    desk.last_address = "192.168.1.20".into();
+                    desk.connect_error = true;
+                }
+                "confirm" => desk.confirm = Some("frame_remove"),
+                _ => {
+                    if desk.monitor.paired && desk.headset_version.is_none() {
+                        desk.address = "192.168.1.20".into();
+                        desk.last_address = "192.168.1.20".into();
+                        desk.identity = Some(Ipv4Addr::new(192, 168, 1, 20));
+                        desk.headset_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+                    }
+                }
+            }
             if demo_log {
                 for line in [
                     "已找到候选地址，请核对头显。",

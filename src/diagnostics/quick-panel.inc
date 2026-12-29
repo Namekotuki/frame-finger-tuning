@@ -1,25 +1,48 @@
-// Quick setup: live meters, per-hand calibration, correction toggle.
+// Quick setup: correction toggle, live meters, per-hand calibration.
+// No smoothing here; that lives on the General tab.
 if(!onlyMeters){
     const bool ready=!waitingReferences&&batchReady()&&compatVerdict=="active";
     const bool rejected=compatVerdict=="rejected"||compatVerdict=="restore_failed";
     const bool needRestart=startupIssue=="RESTART_REQUIRED"||compatLine=="restart_required";
     const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:en);};
-    drawTopbar(0);
+    drawTopbar(0,profile.requested
+        ?tr(cj("补偿开启 · 优先电容输入","補正オン ・ 静電容量入力を優先"),"Correction on · capacitive input first")
+        :tr(cj("补偿关闭","補正オフ"),"Correction off"));
+    // Legend: blue = raw input, green = output (right number is output).
+    guide::box(cr,24,148,26,12,3,.27,.65,.99);
+    guide::fit(cr,58,160,220,17,tr(cj("蓝色是原始输入","青は生の入力"),"Blue is raw input"),.72,.82,.89);
+    guide::box(cr,286,148,26,12,3,.32,.90,.74);
+    guide::fit(cr,320,160,420,17,tr(cj("绿色是输出（右侧数字为输出）","緑は出力（右の数値は出力）"),"Green is output (right number is output)"),.72,.82,.89);
     const auto liveState=waitingReferences?tr(cj("等待参考姿态","基準姿勢を待っています"),"Waiting for poses"):needRestart?tr(cj("需要重启","再起動が必要"),"Restart needed"):rejected?tr(cj("使用原生输入","標準入力"),"Native input"):ready?tr(cj("输入就绪","入力の準備完了"),"Input ready"):!profile.requested?tr(cj("补偿已关","補正オフ"),"Correction off"):tr(cj("等待输入","入力待ち"),"Waiting for input");
-    guide::fit(cr,24,124,700,20,liveState,ready?.41:1.,ready?.92:.81,ready?.74:.49);
+    guide::fit(cr,760,160,416,17,liveState,ready?.41:1.,ready?.92:.81,ready?.74:.49,true);
+    // Calibration card: one hand at a time, step 1 then step 2.
+    guide::box(cr,24,540,1152,400,17,.075,.11,.15);
+    guide::fit(cr,48,584,900,24,tr(cj("校准（每只手依次记录 1 → 2）","キャリブレーション（片手ずつ、1 → 2 の順に記録）"),"Calibration (one hand at a time, record 1 then 2)"));
     for(unsigned side=0;side<2;++side){
-        double x=24+588*side;
-        guide::box(cr,x,478,564,300,17,.075,.11,.15);
-        guide::fit(cr,x+24,526,320,27,side?tr(cj("右手校准","右手キャリブレーション"),"Right hand calibration"):tr(cj("左手校准","左手キャリブレーション"),"Left hand calibration"));
-        guide::fit(cr,x+340,522,200,18,calibDone[side][0]&&calibDone[side][1]?tr(cj("已记录","記録済み"),"Recorded"):calibDone[side][0]?tr(cj("下一步：2","次は 2"),"Next: 2"):tr(cj("从 1 开始","1 から"),"Start at 1"),.43,.92,.79,true);
-        guide::action(cr,buttons,830+(int)side,x+24,548,516,72,(calibDone[side][0]?"✓ ":"")+tr(cj("1. 记录张开状态","1. 開いた状態を記録"),"1. Record open hand"),learnSide==(int)side?1:(calibDone[side][0]?2:0));
-        guide::action(cr,buttons,832+(int)side,x+24,636,516,72,(calibDone[side][1]?"✓ ":"")+tr(cj("2. 记录握紧状态","2. 握った状態を記録"),"2. Record grip"),fullSide==(int)side?1:(calibDone[side][1]?2:0));
-        guide::fit(cr,x+24,752,516,16,tr(cj("可只重做一只手，另一只手的记录保持不变。","片手だけやり直せます。もう片方の記録はそのまま残ります。"),"Redo one hand only; the other hand keeps its recording."),.55,.65,.72);
+        double x=48+564*side;
+        guide::box(cr,x,604,540,196,14,.092,.137,.185);
+        guide::fit(cr,x+24,646,200,24,side?tr(cj("右手","右手"),"Right hand"):tr(cj("左手","左手"),"Left hand"));
+        const bool done1=calibDone[side][0],done2=calibDone[side][1];
+        guide::fit(cr,x+244,642,272,18,done1&&done2?tr(cj("已记录（可重做）","記録済み（やり直し可）"),"Recorded (redo anytime)")
+            :done1?tr(cj("1 ✓ 已记录 → 下一步 2","1 ✓ 記録済み → 次は 2"),"1 ✓ Recorded → next is 2")
+            :tr(cj("从 1 开始","1 から"),"Start at 1"),.43,.92,.79,true);
+        // Next step is highlighted; recorded steps stay marked.
+        guide::action(cr,buttons,830+(int)side,x+20,664,246,84,
+            tr(cj("1. 记录张开状态","1. 開いた状態を記録"),"1. Record open hand"),
+            learnSide==(int)side?1:(!done1?1:(done2?0:2)));
+        guide::action(cr,buttons,832+(int)side,x+274,664,246,84,
+            tr(cj("2. 记录握紧状态","2. 握った状態を記録"),"2. Record grip"),
+            fullSide==(int)side?1:(done1&&!done2?1:(done2?2:0)));
+        if(done1)guide::fit(cr,x+20,782,246,16,"✓ "+tr(cj("已记录","記録済み"),"Recorded"),.43,.92,.79,true);
+        if(done2)guide::fit(cr,x+274,782,246,16,"✓ "+tr(cj("已记录","記録済み"),"Recorded"),.43,.92,.79,true);
     }
-    if(learnSide>=0||fullSide>=0)guide::banner(cr,learnSide>=0?tr(cj("请张开手指，等待记录完成…","指を開いたまま、記録が終わるまで待ってください…"),"Hold your hand open while recording…"):tr(cj("请握紧，等待记录完成…","握ったまま、記録が終わるまで待ってください…"),"Hold your grip while recording…"),false,798);
-    else if(notifying)guide::banner(cr,localized(message),guide::problem(localized(message)),798);
-    guide::action(cr,buttons,100,24,876,564,68,profile.requested?tr(cj("补偿：开启","補正：オン"),"Correction: on"):tr(cj("补偿：关闭","補正：オフ"),"Correction: off"),profile.requested?1:0);
-    guide::fit(cr,612,902,564,17,tr(cj("记录后可在这里确认每根手指的输出。","記録後は、ここで各指の出力（緑）を確認できます。"),"After recording, check each finger's output (green) here."),.55,.65,.72);
-    guide::fit(cr,612,936,564,17,tr(cj("其他操作在「其他」页。","その他の操作は「その他」タブにあります。"),"Other actions are on the Other tab."),.55,.65,.72);
+    guide::wrap(cr,48,842,1104,17,26,
+        tr(cj("可只重做一只手，另一只手的记录保持不变。已记录状态在重启应用后也会保留。张开状态准备 3 秒后保持 1.5 秒；握紧状态请按平时的方式握住记录。",
+              "片手だけやり直せます。もう片方の記録はそのまま残ります。記録済み状態はアプリを再起動しても保持されます。開いた状態は3秒で準備し、1.5秒間そのまま保持します。握った状態は、普段どおりに握って記録します。"),
+           "Redo one hand only; the other hand keeps its recording. Recorded state is kept across app restarts. Open hand: 3 s to prepare, then hold 1.5 s. Grip: hold the controller as usual."),.62,.72,.80,3);
+    guide::toggle(cr,buttons,100,24,964,1152,76,
+        profile.requested?tr(cj("补偿：开启","補正：オン"),"Correction: on"):tr(cj("补偿：关闭","補正：オフ"),"Correction: off"),
+        profile.requested);
+    if(learnSide>=0||fullSide>=0)guide::banner(cr,learnSide>=0?tr(cj("请张开手指，等待记录完成…","指を開いたまま、記録が終わるまで待ってください…"),"Hold your hand open while recording…"):tr(cj("请握紧，等待记录完成…","握ったまま、記録が終わるまで待ってください…"),"Hold your grip while recording…"),false,1056);
 }
-guide::meters(cr,chinese,live,140);
+guide::meters(cr,chinese,live,guide::quickMetersY);

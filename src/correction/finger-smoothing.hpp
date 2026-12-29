@@ -9,14 +9,18 @@
 namespace finger_smoothing {
 constexpr int initial=75,maximum=200,initialSpread=50;
 inline constexpr int limit(bool spread){return spread?100:maximum;}
-constexpr double left=346, right=910, y=1075, spreadY=1149;
-constexpr double spreadRight=719.;
+// Slider tracks on the General tab (left column = finger spacing,
+// right column = smoothing). Drawing, hit testing and value conversion
+// all share these so they cannot drift apart.
+struct Track{double left,right,y;int limit;};
+constexpr Track spreadTrack{120,420,668,100};
+constexpr Track smoothingTrack{720,1010,318,200};
 inline int nextMode(int n){return n==0?2:n==2?1:0;}
-inline int percent(double x,bool spread=false){
-    return int(std::lround(std::clamp((x-left)/((spread?spreadRight:right)-left),0.,1.)*limit(spread)));
+inline int percent(double x,const Track& track){
+    return int(std::lround(std::clamp((x-track.left)/(track.right-track.left),0.,1.)*track.limit));
 }
-inline bool hit(double x,double py,double y=finger_smoothing::y){
-    return x>=left-20&&x<=(y==spreadY?spreadRight:right)+20&&py>=y-32&&py<=y+32;
+inline bool hit(double x,double py,const Track& track){
+    return x>=track.left-20&&x<=track.right+20&&py>=track.y-32&&py<=track.y+32;
 }
 inline int load(const std::string& path,int fallback,int maxValue=100){
     std::ifstream in(path);int value=0;std::string extra;

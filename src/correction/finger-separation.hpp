@@ -12,22 +12,61 @@ inline Range ranges(const Sample& s,int side){
 inline bool wide(const Range& w){
     return w[0]>=0&&w[2]>=0&&w[1]<=1000&&w[3]<=1000&&w[1]-w[0]>=200&&w[3]-w[2]>=200;
 }
+// Window of a hand that has never been calibrated. The driver only
+// applies leak rates while the saved window matches the current
+// calibration window (stale guard), so a preset saved with this
+// default stays inert until a calibration window is adopted.
+inline constexpr Range defaultWindow{0,1000,0,1000};
 struct Hand {
     bool saved=false;
-    int mode=1; // off, simple, measured
+    int mode=0; // 0 off, 1 legacy simple preset (old files only), 2 leak rates active
     std::array<int,2> leak{}; // ring into pinky, pinky into ring (per mille)
     Range window{0,1000,0,1000};
-    bool valid()const{return (mode!=2||saved)&&mode>=0&&mode<=2&&wide(window)&&leak[0]>=0&&leak[0]<=600&&leak[1]>=0&&leak[1]<=600;}
+    // Last measured values, kept across restarts so "restore measured"
+    // works after manual edits and relaunches. -1 = never measured.
+    std::array<int,2> measured{{-1,-1}};
+    Range measuredWindow{0,1000,0,1000};
+    bool valid()const{
+        if((mode==2&&!saved)||mode<0||mode>2||!wide(window))return false;
+        for(int j=0;j<2;++j)
+            if(leak[j]<0||leak[j]>600||measured[j]<-1||measured[j]>600)return false;
+        return (measured[0]<0&&measured[1]<0)||wide(measuredWindow);
+    }
 };
 using Config=std::array<Hand,2>;
-// A preset writes ordinary editable thresholds. Never subtract another
-// fraction of the already calibrated signal in the skeleton callback.
-inline void preset(frame_settings::Profile& p){
-    for(unsigned row=0;row<8;++row)if(row%4>=2){
-        auto& f=p.fingers[row];
-        f.selected=true;f.dynamic=false;
-        f.threshold=frame_correction::manualThreshold(.25,f.fullTouch);
-    }
+inline bool enabled(const Config& c){return c[0].mode==2||c[1].mode==2;}
+// Adopt the current calibration window so the saved leak rates take
+// effect as-is. Callers do this only on an explicit user intent to
+// apply the current values (preset, toggle on, restore measured,
+// calibration just recorded, legacy migration); a window that drifts
+// by other edits stays stale and the driver keeps refusing it, which
+// is what surfaces the "retest" state instead of silently applying a
+// measurement taken under a different window. Returns true if the
+// window changed. An uncalibrated (not wide) current window is never
+// adopted, so the previous/default window is kept until recording.
+inline bool adoptWindow(Hand& h,const Range& current){
+    if(h.mode!=2||!wide(current)||h.window==current)return false;
+    h.window=current;return true;
+}
+// A preset/fresh/reset hand that was never measured and still carries
+// the default window may adopt the first real calibration window it
+// sees: no measurement is tied to the default, so this cannot
+// misapply a stale measurement, and it makes the preset effective
+// after recording (or immediately on an already-calibrated install).
+inline bool autoAdoptable(const Hand& h){
+    return h.mode==2&&h.window==defaultWindow&&h.measured[0]<0&&h.measured[1]<0;
+}
+// Only a legacy mode=1 hand needs the startup rewrite; an old-format
+// file without one is left alone and upgraded on the next user save.
+inline bool needsMigration(const Config& c){return c[0].mode==1||c[1].mode==1;}
+// Fresh installs and "reset all settings": separation on, both leak
+// rates at the simple-preset 25%, window left at the uncalibrated
+// default (adopted once a calibration window exists; see
+// autoAdoptable). No deadzone is written any more.
+inline Config presetConfig(){
+    Config c{};
+    for(auto& h:c){h.saved=true;h.mode=2;h.leak={250,250};}
+    return c;
 }
 inline bool isPreset(const frame_settings::Profile& p,int side){
     for(int i=2;i<4;++i){
@@ -36,34 +75,72 @@ inline bool isPreset(const frame_settings::Profile& p,int side){
     }
     return true;
 }
-inline void migrate(frame_settings::Profile& p,const Config& cfg,const frame_beta::Baselines& baselines){
-    for(unsigned row=0;row<8;++row){
-        if(row%4<2||cfg[row/4].mode!=1)continue;
-        auto& f=p.fingers[row];
-        if(!f.selected||(f.dynamic?bool(baselines[row]):f.threshold!=0.))continue;
-        f.dynamic=false;
-        f.threshold=frame_correction::manualThreshold(.25,f.fullTouch);
+// Migrate a legacy mode=1 hand (simple preset used to write a 25%
+// deadzone into the profile) to leak rates without changing the user's
+// effective correction more than necessary:
+//  - profile still holds exactly the preset deadzone: clear it and use
+//    25% leak instead (same intent, new mechanism).
+//  - no deadzone in the way (unset or finger disabled): 25% leak.
+//  - user customised the deadzone / uses dynamic learning: keep the
+//    profile untouched and start from 0% leak so nothing doubles up.
+inline bool migrateLegacy(frame_settings::Profile& p,Config& cfg){
+    bool changed=false;
+    for(int side=0;side<2;++side){
+        auto& h=cfg[side];
+        if(h.mode!=1)continue;
+        changed=true;
+        h.mode=2;h.saved=true;
+        if(isPreset(p,side)){
+            for(int i=2;i<4;++i){
+                auto& f=p.fingers[4*side+i];
+                f.selected=true;f.dynamic=false;f.threshold=0.;
+            }
+            h.leak={250,250};
+        }else{
+            bool blocked=false;
+            for(int i=2;i<4;++i){
+                const auto& f=p.fingers[4*side+i];
+                blocked|=f.selected&&(f.dynamic||f.threshold>0.);
+            }
+            h.leak=blocked?std::array<int,2>{0,0}:std::array<int,2>{250,250};
+        }
     }
+    return changed;
 }
-inline Config read(const std::string& file,bool* legacy=nullptr){
+// ok (when given) distinguishes a corrupt/unreadable file from a
+// valid all-off config, which otherwise look identical; callers must
+// not silently treat corruption as "user turned it off".
+inline Config read(const std::string& file,bool* legacy=nullptr,bool* ok=nullptr){
+    if(ok)*ok=false;
     std::ifstream f(file);std::string tag;Config c{};
-    if(!(f>>tag)||(tag!="FRAME_SEPARATION_1"&&tag!="FRAME_SEPARATION_2"))return {};
-    const bool old=tag=="FRAME_SEPARATION_1";
+    if(!(f>>tag)||(tag!="FRAME_SEPARATION_1"&&tag!="FRAME_SEPARATION_2"&&tag!="FRAME_SEPARATION_3"))return {};
+    const bool old=tag!="FRAME_SEPARATION_3";
     for(auto& h:c){
         if(!(f>>h.saved>>h.mode>>h.leak[0]>>h.leak[1]))return {};
         for(int& x:h.window)if(!(f>>x))return {};
+        if(!old){
+            if(!(f>>h.measured[0]>>h.measured[1]))return {};
+            for(int& x:h.measuredWindow)if(!(f>>x))return {};
+        }else if(h.mode==2){
+            // Old files did not store measured values separately; the
+            // saved leak rates are the last measured ones.
+            h.measured=h.leak;h.measuredWindow=h.window;
+        }
         if(!h.valid())return {};
     }
     if(f>>tag)return {};
     if(legacy)*legacy=old;
+    if(ok)*ok=true;
     return c;
 }
 inline bool save(const std::string& file,const Config& c){
-    std::ostringstream body;body<<"FRAME_SEPARATION_2";
+    std::ostringstream body;body<<"FRAME_SEPARATION_3";
     for(auto h:c){
         if(!h.valid())return false;
         body<<' '<<h.saved<<' '<<h.mode<<' '<<h.leak[0]<<' '<<h.leak[1];
         for(int x:h.window)body<<' '<<x;
+        body<<' '<<h.measured[0]<<' '<<h.measured[1];
+        for(int x:h.measuredWindow)body<<' '<<x;
     }
     std::string tmp=file+".tmp-XXXXXX";int fd=mkstemp(tmp.data());if(fd<0)return false;
     std::string s=body.str()+"\n";bool ok=write(fd,s.data(),s.size())==static_cast<ssize_t>(s.size());
@@ -97,6 +174,7 @@ struct Draft {
         int value=capture.learn();if(value<0)return false;
         if(hand.window!=capture.window)steps=0;
         hand.window=capture.window;hand.mode=2;hand.saved=true;hand.leak[direction]=value;
+        hand.measured[direction]=value;hand.measuredWindow=capture.window;
         steps|=1u<<direction;return true;
     }
 };

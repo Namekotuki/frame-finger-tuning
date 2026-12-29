@@ -859,10 +859,15 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     let ip = login.ip;
     let name = credentials::target(USER, ip);
     let saved = credentials::load(&name).map_err(|_| VAULT)?;
-    let pin = login
-        .verified_fingerprint
-        .clone()
-        .or_else(|| saved.as_ref().map(|v| v.fingerprint.clone()));
+    // A saved pin wins over the session-verified fingerprint: the latter
+    // only fills in when no login is saved (first connection, or after the
+    // saved credential was forgotten), so a stale verified value can never
+    // override the stored record or block re-confirmation after a host
+    // key change.
+    let pin = saved
+        .as_ref()
+        .map(|v| v.fingerprint.clone())
+        .or_else(|| login.verified_fingerprint.clone());
     if action == "probe" {
         step(tx, "正在连接头显并校验指纹…");
         let verified = Connection::probe(ip, pin).await?;
@@ -989,7 +994,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
             "当前正在串流。继续可能中断手骨同步或重启头显 SteamVR，是否继续？",
         ));
         if !approved {
-            return Err("已取消，设备设置未变更。");
+            return Err(CANCELLED);
         }
     }
     if matches!(action, "uninstall" | "frame_remove") {

@@ -267,7 +267,18 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         }
         auto learn=readBetaFile("beta-learn.txt",160);std::istringstream input(learn);
         std::string tag,id,extra;int64_t stamp=0;int row=-1;auto wall=time(nullptr);
-        if((input>>tag>>stamp>>id>>row)&&stamp>=0&&stamp<=wall&&wall-stamp<=2&&id.size()==16&&row>=0&&row<=frame_beta::learnAllFingers&&id!=betaLearnId){
+        // UI cancel for the in-flight learn: stop before the deadline
+        // so no baseline is applied and previous values stay. The id
+        // remains consumed (betaLearnId unchanged), so the cancelled
+        // request cannot restart. A cancel that arrives after the
+        // deadline cannot undo an already-applied baseline.
+        if(learn.rfind("FRAME_BETA_LEARN_CANCEL_1 ",0)==0){
+            std::istringstream cancel(learn);std::string cancelTag,cancelId,cancelExtra;int64_t cancelStamp=0;
+            if((cancel>>cancelTag>>cancelStamp>>cancelId)&&!(cancel>>cancelExtra)&&
+               cancelStamp>=0&&cancelStamp<=wall&&wall-cancelStamp<=2&&cancelId==betaLearnId){
+                betaLearnRow=-1;betaLearnUntil=0;
+            }
+        }else if((input>>tag>>stamp>>id>>row)&&stamp>=0&&stamp<=wall&&wall-stamp<=2&&id.size()==16&&row>=0&&row<=frame_beta::learnAllFingers&&id!=betaLearnId){
             bool valid=true;for(char c:id)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))valid=false;
             uint64_t start=now;
             unsigned mask=255;

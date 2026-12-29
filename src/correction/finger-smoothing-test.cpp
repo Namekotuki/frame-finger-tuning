@@ -14,15 +14,17 @@ int main(){
     assert(!live_meter::padMaximum({100,100,100,600,600,600,605,610},300));
     assert(!live_meter::padMaximum({600,600,600,600,600,600,600,600},450));
     assert(initial==75&&maximum==200&&limit(true)==100);
-    assert(percent(left-100)==0&&percent(right+100)==200);
-    for(int i=0;i<=200;i++)assert(percent(left+(right-left)*i/200.)==i);
-    assert(hit(left,y)&&hit(right,y)&&!hit(left,y-44)&&!hit(right+21,y));
+    assert(percent(smoothingTrack.left-100,smoothingTrack)==0&&percent(smoothingTrack.right+100,smoothingTrack)==200);
+    for(int i=0;i<=200;i++)assert(percent(smoothingTrack.left+(smoothingTrack.right-smoothingTrack.left)*i/200.,smoothingTrack)==i);
+    assert(hit(smoothingTrack.left,smoothingTrack.y,smoothingTrack)&&hit(smoothingTrack.right,smoothingTrack.y,smoothingTrack)
+        &&!hit(smoothingTrack.left,smoothingTrack.y-44,smoothingTrack)&&!hit(smoothingTrack.right+21,smoothingTrack.y,smoothingTrack));
     char tmp[]="/tmp/fft-slider-XXXXXX";
     assert(mkdtemp(tmp));
     std::string path=std::string(tmp)+"/smoothing.txt";
     assert(load(path)==initial&&load(path,initialSpread)==50);
-    assert(!hit(left,y,spreadY)&&!hit(right,spreadY)&&hit(spreadRight,spreadY,spreadY)&&!hit(804,spreadY,spreadY)&&!hit(998,spreadY,spreadY));
-    for(int i=0;i<=100;i++)assert(percent(left+(spreadRight-left)*i/100.,true)==i);
+    assert(!hit(spreadTrack.left,smoothingTrack.y,spreadTrack)&&!hit(spreadTrack.right,smoothingTrack.y,spreadTrack)
+        &&hit(spreadTrack.right,spreadTrack.y,spreadTrack)&&!hit(spreadTrack.right+21,spreadTrack.y,spreadTrack));
+    for(int i=0;i<=100;i++)assert(percent(spreadTrack.left+(spreadTrack.right-spreadTrack.left)*i/100.,spreadTrack)==i);
     assert(nextMode(0)==2&&nextMode(2)==1&&nextMode(1)==0);
     assert(loadMode(path)==0);
     for(int i:{0,1,2,3})assert(save(path,i)&&loadMode(path)==(i==3?0:i));
