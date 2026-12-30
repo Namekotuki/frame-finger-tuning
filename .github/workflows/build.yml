@@ -21,21 +21,90 @@ env:
 
 jobs:
   headset:
-    name: Steam Frame · Linux ARM64
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    # Cross-build on x86_64 instead of the native ARM64 runner: the
+    # ubuntu-24.04-arm queue can stall for an hour or more (build #7 sat
+    # Queued), while the cross toolchain below is the same GCC 13.3 /
+    # Rust 1.98.1 / noble libraries. C++ tests run under QEMU; the sh
+    # bootstrap test needs native ARM64 and is skipped with a notice.
+    name: Steam Frame · Linux ARM64 (cross)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     outputs:
       sha: ${{ steps.package.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up native build tools
+      - name: Set up ARM64 cross toolchain
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++ binutils pkg-config libcairo2-dev libegl-dev libgl-dev python3 openssl
-          rustup toolchain install 1.98.1 --profile minimal
-          echo "RUSTUP_TOOLCHAIN=1.98.1" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if ! command -v pkg-config >/dev/null || ! command -v python3 >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends pkg-config python3 openssl
+          fi
+          ROOT="$RUNNER_TEMP/arm64-cross"
+          mkdir -p "$ROOT/apt/lists/partial" "$ROOT/apt/cache/archives/partial" \
+            "$ROOT/debs" "$ROOT/toolchain" "$ROOT/sysroot" "$ROOT/cross-bin"
+          cat > "$ROOT/apt/sources.list" <<'EOF'
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://azure.archive.ubuntu.com/ubuntu noble main restricted universe multiverse
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://azure.archive.ubuntu.com/ubuntu noble-updates main restricted universe multiverse
+          deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://azure.archive.ubuntu.com/ubuntu noble-security main restricted universe multiverse
+          deb [arch=arm64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
+          deb [arch=arm64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
+          deb [arch=arm64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
+          EOF
+          APT="apt-get -o Dir::Etc::sourcelist=$ROOT/apt/sources.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=$ROOT/apt/lists -o Dir::Cache=$ROOT/apt/cache -o APT::Architectures::=amd64 -o APT::Architectures::=arm64"
+          $APT update
+          $APT -o Dir::Cache::archives="$ROOT/debs" install --download-only --no-install-recommends -y \
+            g++-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-user-static \
+            libcairo2-dev:arm64 libegl-dev:arm64 libgl-dev:arm64
+          # x11proto-dev is arch-independent and may already be installed on
+          # the runner, so fetch it explicitly into the sysroot.
+          (cd "$ROOT/debs" && $APT download x11proto-dev)
+          for f in "$ROOT"/debs/*.deb; do
+            arch=$(dpkg-deb -f "$f" Architecture)
+            if [ "$arch" = arm64 ]; then dpkg-deb -x "$f" "$ROOT/sysroot"; else dpkg-deb -x "$f" "$ROOT/toolchain"; fi
+          done
+          dpkg-deb -x "$ROOT"/debs/x11proto-dev_*.deb "$ROOT/sysroot"
+          # Ubuntu merged-/usr layout fixes inside the extracted sysroot.
+          cp -a "$ROOT"/sysroot/lib/aarch64-linux-gnu/liblzo2.so* "$ROOT/sysroot/usr/lib/aarch64-linux-gnu/" 2>/dev/null || true
+          rm -rf "$ROOT/sysroot/lib/aarch64-linux-gnu"
+          ln -s ../usr/lib/aarch64-linux-gnu "$ROOT/sysroot/lib/aarch64-linux-gnu"
+          ln -sf ../usr/lib/ld-linux-aarch64.so.1 "$ROOT/sysroot/lib/ld-linux-aarch64.so.1"
+          # Compiler wrappers so the existing build scripts work unchanged.
+          for tool in g++ gcc; do
+            cat > "$ROOT/cross-bin/$tool" <<'EOF'
+          #!/bin/sh
+          ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+          tool=$(basename -- "$0")
+          exec env LD_LIBRARY_PATH="$ROOT/toolchain/usr/lib/x86_64-linux-gnu:$ROOT/toolchain/lib/x86_64-linux-gnu" "$ROOT/toolchain/usr/bin/aarch64-linux-gnu-$tool" --sysroot="$ROOT/sysroot" -L"$ROOT/sysroot/usr/lib/aarch64-linux-gnu" -Wl,-rpath-link,"$ROOT/sysroot/usr/lib/aarch64-linux-gnu" "$@"
+          EOF
+          done
+          for tool in strip ar readelf objdump nm; do
+            cat > "$ROOT/cross-bin/$tool" <<'EOF'
+          #!/bin/sh
+          ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+          tool=$(basename -- "$0")
+          exec env LD_LIBRARY_PATH="$ROOT/toolchain/usr/lib/x86_64-linux-gnu:$ROOT/toolchain/lib/x86_64-linux-gnu" "$ROOT/toolchain/usr/bin/aarch64-linux-gnu-$tool" "$@"
+          EOF
+          done
+          cat > "$ROOT/cross-bin/rustc" <<'EOF'
+          #!/bin/sh
+          ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+          # The runner's rustc is a rustup shim; resolve it past cross-bin.
+          real=$(PATH=$(echo "$PATH" | tr ':' '\n' | grep -v "^$ROOT/cross-bin$" | paste -sd:) command -v rustc)
+          exec "$real" --target aarch64-unknown-linux-gnu -C linker="$ROOT/cross-bin/gcc" "$@"
+          EOF
+          chmod +x "$ROOT"/cross-bin/*
+          rustup toolchain install 1.98.1 --profile minimal --target aarch64-unknown-linux-gnu
+          {
+            echo "RUSTUP_TOOLCHAIN=1.98.1"
+            echo "CROSS_ROOT=$ROOT"
+            echo "PKG_CONFIG_LIBDIR=$ROOT/sysroot/usr/lib/aarch64-linux-gnu/pkgconfig:$ROOT/sysroot/usr/share/pkgconfig"
+            echo "PKG_CONFIG_SYSROOT_DIR=$ROOT/sysroot"
+            echo "QEMU=$ROOT/toolchain/usr/bin/qemu-aarch64-static"
+          } >> "$GITHUB_ENV"
       - name: Fetch the two pinned Valve OpenVR SDK files
         shell: bash
         run: |
@@ -51,18 +120,38 @@ jobs:
           fetch bin/linuxarm64/libopenvr_api.so bae17560c1149985627d3abe1f53e78671cd8def
           echo "STEAMVR_ROOT=$sdk" >> "$GITHUB_ENV"
           echo "OPENVR_HEADERS=$sdk/headers" >> "$GITHUB_ENV"
-      - name: Build and test headset package
+      - name: Build and test headset package (cross)
         id: package
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="$CROSS_ROOT/cross-bin:$CROSS_ROOT/toolchain/usr/bin:$PATH"
           rustc --version
           g++ --version
           python3 --version
-          sh scripts/build-headset.sh
+          # Same steps as scripts/build-headset.sh, which requires native
+          # aarch64; here the C++ tests run under QEMU instead.
+          out=build/community-arm64
+          mkdir -p "$out"
+          stage=$(mktemp -d "$out/run.XXXXXXXX")
+          for check in finger-smoothing-test frame-steady-zero-test frame-finger-bank-test frame-learn-result-test test-separation frame-settings-profile-test frame-settings-compat-test finger-deadzone-test; do
+            g++ -std=c++17 -Wall -Wextra -Werror -O2 "src/correction/$check.cpp" -o "$stage/$check"
+            "$QEMU" -L "$CROSS_ROOT/sysroot" "$stage/$check"
+            echo "PASS $check"
+          done
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 src/diagnostics/panel-lifecycle-test.cpp -o "$stage/panel-test"
+          "$QEMU" -L "$CROSS_ROOT/sysroot" "$stage/panel-test"
+          echo "PASS panel-test"
+          rm -f build/libframecurl.a
+          FRAME_CURL=1 CURL_CROSS=0 FRAME_FINGER_RELEASE=1 FRAME_COMPAT_STRUCTURAL_AUDIT=1 FRAME_COMPAT_OBSERVATION_UI=1 sh scripts/build-frame-finger.sh "$stage/release"
+          strip --strip-unneeded "$stage/release/driver_frame_finger_standalone.so" "$stage/release/frame-finger-settings-beta" "$stage/release/frame-release-dashboard"
+          python3 scripts/package-frame-runtime-candidate.py "$stage/release" "$stage/base.tar.gz"
+          python3 scripts/package-curl.py "$stage/base.tar.gz" "$stage/FrameFingerTuning-ARM64.tar.gz"
+          python3 -B scripts/test-manage-head.py "$stage/FrameFingerTuning-ARM64.tar.gz"
           mkdir -p dist
-          cp build/community-arm64/run.*/FrameFingerTuning-ARM64.tar.gz dist/
-          python3 -B scripts/run-tests.py --bootstrap-archive dist/FrameFingerTuning-ARM64.tar.gz
+          cp "$stage/FrameFingerTuning-ARM64.tar.gz" dist/
+          python3 -B scripts/run-tests.py --kind py --bootstrap-archive dist/FrameFingerTuning-ARM64.tar.gz
+          echo "::notice::sh bootstrap test skipped: it requires native ARM64 and cannot run in the cross build."
           echo "sha=$(sha256sum dist/FrameFingerTuning-ARM64.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
