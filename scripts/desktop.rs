@@ -438,9 +438,13 @@ fn style(ctx: &e::Context) {
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(GAP, 10.);
         s.text_styles
-            .insert(e::TextStyle::Body, FontId::proportional(14.));
+            .insert(e::TextStyle::Body, FontId::proportional(16.));
         s.text_styles
-            .insert(e::TextStyle::Button, FontId::proportional(14.));
+            .insert(e::TextStyle::Button, FontId::proportional(16.));
+        s.text_styles
+            .insert(e::TextStyle::Small, FontId::proportional(13.5));
+        s.text_styles
+            .insert(e::TextStyle::Heading, FontId::proportional(24.));
     });
 }
 // Button dimensions from the preview (848px window, 22px padding):
@@ -452,12 +456,12 @@ fn style(ctx: &e::Context) {
 //   language h36  font12.5  padding 8x12   radius9
 //   input    h~48 font15    padding 12x14  radius10
 //   card     padding18 radius13, subcard padding14 radius11, row gap9
-const BTN_H: f32 = 44.;
-const BTN_MAIN_H: f32 = 54.;
-const BTN_SUB_H: f32 = 72.;
-const BTN_SMALL_H: f32 = 36.;
-const TAB_H: f32 = 42.;
-const LANG_H: f32 = 36.;
+const BTN_H: f32 = 48.;
+const BTN_MAIN_H: f32 = 58.;
+const BTN_SUB_H: f32 = 78.;
+const BTN_SMALL_H: f32 = 40.;
+const TAB_H: f32 = 46.;
+const LANG_H: f32 = 40.;
 const ROW_HEIGHT: f32 = BTN_H;
 const GAP: f32 = 9.;
 const INPUT_MARGIN: i8 = 14;
@@ -526,7 +530,7 @@ fn button_paint(
         fg,
     );
     if let Some((text, color)) = sub {
-        let sub_size = fit(text, 11.5);
+        let sub_size = fit(text, 13.);
         painter.text(
             pos2(rect.center().x, cy + 13. + text_dy(sub_size)),
             Align2::CENTER_CENTER,
@@ -550,7 +554,7 @@ fn button_h(ui: &mut e::Ui, t: &str, w: f32, h: f32, on: bool) -> bool {
         h,
         if on { GREEN } else { BTN },
         if on { DARK_FG } else { TEXT },
-        14.,
+        if h <= BTN_SMALL_H { 14. } else { 16. },
         Stroke::NONE,
         None,
     )
@@ -564,13 +568,13 @@ fn button_text(ui: &mut e::Ui, label: &str, w: f32, on: bool) -> bool {
         BTN_H,
         if on { GREEN } else { BTN },
         if on { DARK_FG } else { TEXT },
-        14.,
+        16.,
         Stroke::NONE,
         None,
     )
 }
 fn button_color(ui: &mut e::Ui, t: &str, w: f32, fill: C, fg: C) -> bool {
-    button_paint(ui, tr(t), w, BTN_H, fill, fg, 14., Stroke::NONE, None)
+    button_paint(ui, tr(t), w, BTN_H, fill, fg, 16., Stroke::NONE, None)
 }
 fn button_outline(
     ui: &mut e::Ui,
@@ -588,7 +592,7 @@ fn button_outline(
         h,
         fill,
         fg,
-        if h <= BTN_SMALL_H { 12.5 } else { 14. },
+        if h <= BTN_SMALL_H { 14. } else { 16. },
         Stroke::new(1_f32, border),
         None,
     )
@@ -601,7 +605,7 @@ fn button_main(ui: &mut e::Ui, t: &str, sub: Option<&str>, w: f32) -> bool {
         if sub.is_some() { BTN_SUB_H } else { BTN_MAIN_H },
         GREEN,
         DARK_FG,
-        16.,
+        18.,
         Stroke::NONE,
         sub.map(|s| (tr(s), C::from_rgb(11, 74, 58))),
     )
@@ -671,7 +675,7 @@ fn choice(ui: &mut e::Ui, size: Vec2, label: &str, selected: bool, toggle: bool)
         }
         (rect.left() + 37., rect.right() - 12.)
     };
-    let mut font = FontId::proportional(13.5);
+    let mut font = FontId::proportional(15.5);
     let text_color = if selected {
         GREEN
     } else {
@@ -793,11 +797,23 @@ fn error_box(ui: &mut e::Ui, body: impl FnOnce(&mut e::Ui)) {
             body(u);
         });
 }
+// Overall text was a touch small on the desktop; bump every label
+// size here so call sites keep their relative hierarchy. Buttons
+// shrink-to-fit separately, so wider text cannot overflow a row.
+fn bump(sz: f32) -> f32 {
+    if sz <= 14. {
+        sz + 2.
+    } else if sz <= 17. {
+        sz + 1.5
+    } else {
+        sz + 1.
+    }
+}
 fn label(ui: &mut e::Ui, s: &str, sz: f32, c: C) {
-    ui.label(T::new(tr(s)).size(sz).color(c));
+    ui.label(T::new(tr(s)).size(bump(sz)).color(c));
 }
 fn label_bold(ui: &mut e::Ui, s: &str, sz: f32, c: C) {
-    ui.label(T::new(tr(s)).size(sz).color(c).strong());
+    ui.label(T::new(tr(s)).size(bump(sz)).color(c).strong());
 }
 // Log lines are stored already translated; match keywords in all three
 // languages. Green = ok, amber = warning/error, muted = device detail.
@@ -830,18 +846,18 @@ fn tag(ui: &mut e::Ui, text: &str, kind: u8) {
     };
     let width = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), fg)
+        .layout_no_wrap(text.to_owned(), FontId::proportional(13.), fg)
         .size()
         .x
         + 20.;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.), e::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), e::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 11., fill);
     painter.text(
-        rect.center() + vec2(0., text_dy(11.5)),
+        rect.center() + vec2(0., text_dy(13.)),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(11.5),
+        FontId::proportional(13.),
         fg,
     );
 }
@@ -925,7 +941,7 @@ fn num_card(ui: &mut e::Ui, mark: &str, warn: bool, title: &str, body: &str, gui
                     ui.horizontal_wrapped(|ui| {
                         label_bold(ui, title, 16., TEXT);
                         if ui
-                            .link(T::new(tr("打开头显 SSH 教程 ↗")).color(GREEN).size(13.))
+                            .link(T::new(tr("打开头显 SSH 教程 ↗")).color(GREEN).size(15.))
                             .clicked()
                         {
                             ui.ctx().open_url(e::OpenUrl::new_tab(headset::GUIDE));
@@ -1801,7 +1817,7 @@ impl Desk {
                 .id_salt("headset-password")
                 .char_limit(512)
                 .desired_width(width - 2. * INPUT_MARGIN as f32)
-                .font(FontId::proportional(15.))
+                .font(FontId::proportional(17.))
                 .margin(e::Margin::symmetric(INPUT_MARGIN, 12))
                 .hint_text(tr("头显 SSH 密码"))
                 .show(ui);
@@ -1975,7 +1991,7 @@ impl Desk {
                     label_bold(ui, "执行日志", 16., TEXT);
                     let start = self.log.len().saturating_sub(6);
                     for line in self.log.iter().skip(start) {
-                        ui.label(T::new(line.as_str()).size(12.5).monospace().color(log_color(line)));
+                        ui.label(T::new(line.as_str()).size(14.).monospace().color(log_color(line)));
                     }
                 });
             }
@@ -2167,7 +2183,7 @@ impl Desk {
                 e::TextEdit::singleline(&mut self.address)
                     .desired_width(width - 2. * INPUT_MARGIN as f32)
                     .hint_text(tr("例如 192.168.1.20"))
-                    .font(FontId::proportional(15.))
+                    .font(FontId::proportional(17.))
                     .margin(e::Margin::symmetric(INPUT_MARGIN, 12))
                     .char_limit(15),
             );
@@ -2316,7 +2332,7 @@ impl Desk {
             });
             ui.horizontal_wrapped(|ui| {
                 label(ui, "首次使用请在头显的「Steam 设置 ＞ 系统 ＞ 启用开发者模式」中开启，并设置用户密码。", 13., MUTED);
-                if ui.link(T::new(tr("设置方法")).color(GREEN).size(13.)).clicked() {
+                if ui.link(T::new(tr("设置方法")).color(GREEN).size(15.)).clicked() {
                     self.guide = true;
                 }
             });
@@ -2334,7 +2350,7 @@ impl Desk {
                 e::TextEdit::singleline(&mut self.address)
                     .desired_width(width - 2. * INPUT_MARGIN as f32)
                     .hint_text(tr("例如 192.168.1.20"))
-                    .font(FontId::proportional(15.))
+                    .font(FontId::proportional(17.))
                     .margin(e::Margin::symmetric(INPUT_MARGIN, 12))
                     .char_limit(15),
             );
@@ -2542,7 +2558,7 @@ impl Desk {
             });
             label(ui, "仅记录本次操作，不包含 IP、密码或配对密钥。", 13., MUTED);
             for line in &self.log {
-                ui.label(T::new(line.as_str()).size(12.5).monospace().color(log_color(line)));
+                ui.label(T::new(line.as_str()).size(14.).monospace().color(log_color(line)));
             }
         });
         ui.horizontal(|ui| {

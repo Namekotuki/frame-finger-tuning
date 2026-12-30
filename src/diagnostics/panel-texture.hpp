@@ -65,10 +65,8 @@ public:
         };
         if(metersOnly&&width_==1200&&height_==1170){
             if(page==0)upload(24,184,1152,340);           // quick meter cards
-            else if(page==2)upload(24,610,1152,104);      // separation meters
-            else if(page==1){                             // detail gauges
-                for(int side=0;side<2;++side){upload(24+588*side+132,324,432,766);upload(24+588*side+24,424,516,32);}
-            }
+            else if(page==2)upload(24,648,1152,104);      // separation meters
+            else if(page==1)upload(24,308,1152,844);      // detail: one-hand card
             // General tab has no live meters: nothing to upload.
         }else upload(0,0,width_,height_);
         glFlush();

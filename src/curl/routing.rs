@@ -44,13 +44,13 @@ mod tests {
         let ids = [0, 1].map(|i| choose(roles[i], active, bound[i], 0, [6, 7][i]).0);
         assert_eq!(ids, bound);
         let mask = matching(ids, bound);
-        assert_eq!(crate::route_masks(ids, 13, mask, active), (3, 3));
+        assert_eq!(crate::route_masks(ids, [13, 13], mask, active), (3, 3));
         assert_eq!(
-            crate::route_masks(ids, 13, matching(ids, [6, 7]), active),
+            crate::route_masks(ids, [13, 13], matching(ids, [6, 7]), active),
             (3, 0)
         );
-        assert_eq!(crate::route_masks(ids, 8, mask, 1 << 9), (2, 2));
-        assert_eq!(crate::route_masks(ids, 0, mask, active).0, 0);
+        assert_eq!(crate::route_masks(ids, [8, 8], mask, 1 << 9), (2, 2));
+        assert_eq!(crate::route_masks(ids, [0, 0], mask, active).0, 0);
         for id in ids {
             let h = (id as u64) << 32 | 5;
             unsafe {

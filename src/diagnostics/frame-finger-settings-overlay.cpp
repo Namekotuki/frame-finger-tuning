@@ -104,7 +104,7 @@ std::string localized(std::string_view label){
         {"Changes apply immediately. The previous ON/OFF setting is restored at startup.",cj("下次打开工具时会沿用此前的补偿开关设置。","変更はすぐに適用されます。次回起動時は、前回のオン／オフ設定が復元されます。")},
         {"SteamVR auto-start preference saved.",cj("已保存自动启动设置。","SteamVR 自動起動の設定を保存しました。")},
         {"Auto-start setting failed. App registration is required.",cj("无法设置自动启动，请检查 SteamVR 注册状态。","自動起動を設定できませんでした。アプリの登録が必要です。")},
-        {"Turn correction ON and select this finger in DYNAMIC mode first.",cj("请先开启补偿，选中该手指并切换到学习模式。","まず補正をオンにし、この指を選択して自動モードにしてください。")},
+        {"Turn correction ON and select this finger in DYNAMIC mode first.",cj("请先开启补偿，选中该手指并切换到学习值。","まず補正をオンにし、この指を選択してデッドゾーンを学習値にしてください。")},
         {"Learning 1.5s: hold this finger EXTENDED. Then learning freezes.",cj("正在学习，请保持该手指伸直 1.5 秒。","学習中です。この指を伸ばしたまま 1.5 秒間保持してください。その後、学習結果は固定されます。")},
         {"Learning request failed.",cj("无法开始学习。","学習を開始できません。")},
         {"Settings saved. Trial state is shown separately.",cj("设置已保存。","設定を保存しました。試行状態は別に表示されます。")},
@@ -227,7 +227,7 @@ bool writeHeartbeat(const std::string& directory,uint64_t session,uint64_t seque
 }
 int main(int argc,char** argv){
     bool startOff=false;
-    std::string path,snapshot;bool show=false;double duration=0;
+    std::string path,snapshot,previewPage,previewLang;bool show=false;double duration=0;
     for(int i=1;i<argc;++i){
         std::string arg=argv[i];
         if(arg=="--start-off"){startOff=true;continue;}
@@ -235,16 +235,39 @@ int main(int argc,char** argv){
         if(arg=="--show-dashboard"){show=true;continue;}
         if(++i>=argc)return 2;
         if(arg=="--profile")path=argv[i];
+        else if(arg=="--preview-page")previewPage=argv[i];
+        else if(arg=="--preview-lang")previewLang=argv[i];
         else if(arg=="--snapshot")snapshot=argv[i];
         else if(arg=="--seconds"){try{duration=std::stod(argv[i]);}catch(...){return 2;}if(!std::isfinite(duration)||duration<=0)return 2;}
         else return 2;
     }
     if(path.empty()||!std::filesystem::path(path).is_absolute())return 2;
+    // Offline preview: render one frame with the exact panel draw
+    // code and write it to --snapshot, without SteamVR. Used to
+    // check layout in all languages at the real 1200x1170 size.
+    const bool preview=!previewPage.empty();
+    if(preview&&(snapshot.empty()||(previewLang!="ja"&&previewLang!="en"&&previewLang!="zh")))return 2;
     auto directory=std::filesystem::path(path).parent_path().string();
 #ifdef FRAME_CURL
     int curlMode=0,readyCurl=0,actualMode=0;
     const auto modePath=directory+"/curl-mode.txt";
     {std::ifstream mf(modePath);if(!(mf>>curlMode)||curlMode<0||curlMode>30||(curlMode&3)==3)curlMode=0;curlMode&=15;}
+    // Per-hand ring/pinky mapping. curl-mode.txt bit 4 remains the OR
+    // of both hands for older drivers; ring-pinky-mapping.txt holds
+    // the split plus that OR, so an external global toggle (old UI or
+    // enable/disable scripts) is detected and both hands follow it.
+    const auto pairMappingPath=directory+"/ring-pinky-mapping.txt";
+    std::array<bool,2> pairMapping{false,false};
+    const auto loadPairMapping=[&]{
+        std::ifstream mf(pairMappingPath);std::string tag,extra;int l=-1,r=-1,g=-1;
+        const bool ok=(mf>>tag>>l>>r>>g)&&!(mf>>extra)
+            &&tag=="FRAME_RING_PINKY_MAPPING_1"
+            &&(l==0||l==1)&&(r==0||r==1)&&(g==0||g==1)
+            &&((g==1)==(l==1||r==1));
+        if(ok&&((curlMode&4)!=0)==(g==1))pairMapping={l==1,r==1};
+        else pairMapping={(curlMode&4)!=0,(curlMode&4)!=0};
+    };
+    loadPairMapping();
     auto nextThumb=std::chrono::steady_clock::now();
 #endif
     frame_settings::Profile profile;
@@ -278,13 +301,14 @@ int main(int argc,char** argv){
         pairCfg={};pairStartupNotice=2;
     }
 #ifdef FRAME_CURL
-    if(!pairFileExists){
+    // Preview renders offline and must not rewrite real settings files.
+    if(!preview&&!pairFileExists){
         // Fresh install: separation on at the simple-preset 25% leak.
         // No deadzone is written into the profile any more. The
         // window stays at the uncalibrated default until a
         // calibration window exists to adopt.
         if(!separation::save(pairPath,pairCfg))pairStartupNotice=3;
-    }else if(pairFileOk&&separation::needsMigration(pairCfg)){
+    }else if(!preview&&pairFileOk&&separation::needsMigration(pairCfg)){
         // Convert legacy mode=1 (deadzone preset) to leak rates
         // without doubling the correction for existing users. Only
         // an actual mode=1 hand triggers this rewrite; an old-format
@@ -305,7 +329,7 @@ int main(int argc,char** argv){
     }
 #endif
     if(startOff)profile.requested=false;
-    if(!frame_settings::saveFile(directory+"/beta-live-profile.txt",profile))return 2;
+    if(!preview&&!frame_settings::saveFile(directory+"/beta-live-profile.txt",profile))return 2;
     frame_beta::UiStatus betaStatus;
     std::chrono::steady_clock::time_point nextLearnPoll{};
     std::string pendingLearnId;
@@ -326,8 +350,10 @@ int main(int argc,char** argv){
     auto nextTouchPoll=std::chrono::steady_clock::time_point{};
 
 #endif
-    vr::EVRInitError init;vr::VR_Init(&init,vr::VRApplication_Overlay);
-    if(init!=vr::VRInitError_None){std::cerr<<vr::VR_GetVRInitErrorAsEnglishDescription(init)<<'\n';return 1;}
+    if(!preview){
+        vr::EVRInitError init;vr::VR_Init(&init,vr::VRApplication_Overlay);
+        if(init!=vr::VRInitError_None){std::cerr<<vr::VR_GetVRInitErrorAsEnglishDescription(init)<<'\n';return 1;}
+    }
     PanelTexture texture(width,height);
     struct Handles {
         vr::VROverlayHandle_t main=0,iconHandle=0;
@@ -354,11 +380,13 @@ int main(int argc,char** argv){
             for(auto* model:controllers)if(model)cairo_surface_destroy(model);
             if(cr)cairo_destroy(cr);
             if(surface)cairo_surface_destroy(surface);
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            vr::VR_Shutdown();
+            if(overlay){
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                vr::VR_Shutdown();
+            }
         }
     } cleanup;
-    cleanup.overlay=vr::VROverlay();auto overlay=cleanup.overlay;if(!overlay)return 1;
+    cleanup.overlay=preview?nullptr:vr::VROverlay();auto overlay=cleanup.overlay;if(!preview&&!overlay)return 1;
     // Publish both handles only after the first frame and icon were accepted.
     panel::Wake wake;
     bool waitingVisible=false,removeFailed=false;
@@ -388,12 +416,13 @@ int main(int argc,char** argv){
         tracePanel("createOverlay",int(rc));
         return !rc;
     };
-    if(!texture.initialize()){std::cerr<<"Could not initialize the panel texture\n";return 1;}
+    if(!preview&&!texture.initialize()){std::cerr<<"Could not initialize the panel texture\n";return 1;}
     cleanup.surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,width,height);cleanup.cr=cairo_create(cleanup.surface);
     if(cairo_surface_status(cleanup.surface)!=CAIRO_STATUS_SUCCESS||cairo_status(cleanup.cr)!=CAIRO_STATUS_SUCCESS)return 1;
 #ifdef FRAME_UI_ALL_FINGERS_BETA
     const auto languagePath=directory+"/language.txt";
     {std::ifstream language(languagePath);std::string saved;language>>saved;chinese=saved!="en";japanese=saved=="ja";}
+    if(preview){chinese=previewLang!="en";japanese=previewLang=="ja";}
 #endif
     cairo_select_font_face(cleanup.cr,japanese?"Noto Sans CJK JP":"Noto Sans CJK SC",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
     const auto models=std::filesystem::path(path).parent_path().parent_path().parent_path()/"visual-assets";
@@ -418,7 +447,7 @@ int main(int argc,char** argv){
                        :"Could not save initial separation settings. Changing a slider will retry.";
 #endif
 #ifdef FRAME_UI_ALL_FINGERS_BETA
-    bool autoLaunch=vr::VRApplications()->GetApplicationAutoLaunch(overlayKey);
+    bool autoLaunch=!preview&&vr::VRApplications()->GetApplicationAutoLaunch(overlayKey);
 #endif
     std::string startupIssue;
     bool waitingReferences=false;
@@ -463,6 +492,7 @@ int main(int argc,char** argv){
     const auto thumbPath=directory+"/thumb-calibration.txt";
     auto thumbs=live_meter::read(thumbPath);
     bool quickPage=true,otherPage=false,wasBusy=false;
+    int detailSide=0; // fine-tuning hand sub-tab: 0 left, 1 right
     int confirmDialog=0; // 1 close settings, 2 quit app
     std::array<std::array<bool,2>,2> calibDone{};
     const auto calibStatePath=directory+"/calibration-state.txt";
@@ -598,8 +628,30 @@ int main(int argc,char** argv){
         thumbCapture=0;dirty=true;
     };
     auto lastActionTime=live_meter::Clock::time_point{};
-    const auto effectiveMode=[&]{return curlMode&15;};
-    const auto pairReady=[&]{return profile.requested&&betaStatus.valid&&betaStatus.on&&(effectiveMode()&4)&&(actualMode&4)&&readyCurl;};
+    const auto pairReady=[&](int side){return profile.requested&&betaStatus.valid&&betaStatus.on
+        &&side>=0&&side<2&&pairMapping[side]&&(actualMode&4)&&readyCurl;};
+    const auto savePairMapping=[&](std::array<bool,2> next){
+        const auto writeFile=[](const std::string& path,const std::string& body){
+            const auto tmp=path+".tmp";std::ofstream mf(tmp);mf<<body;mf.close();
+            return mf&&std::rename(tmp.c_str(),path.c_str())==0;
+        };
+        const int global=(next[0]||next[1])?1:0;
+        const std::string body="FRAME_RING_PINKY_MAPPING_1 "
+            +std::to_string(next[0]?1:0)+" "+std::to_string(next[1]?1:0)
+            +" "+std::to_string(global)+"\n";
+        if(!writeFile(pairMappingPath,body))return false;
+        const int wanted=global?(curlMode|4):(curlMode&~4);
+        if(!writeFile(modePath,std::to_string(wanted)+"\n")){
+            // Roll the split file back to the previous state.
+            const int oldGlobal=(pairMapping[0]||pairMapping[1])?1:0;
+            writeFile(pairMappingPath,"FRAME_RING_PINKY_MAPPING_1 "
+                +std::to_string(pairMapping[0]?1:0)+" "
+                +std::to_string(pairMapping[1]?1:0)+" "
+                +std::to_string(oldGlobal)+"\n");
+            return false;
+        }
+        pairMapping=next;curlMode=wanted;return true;
+    };
     const auto batchReady=[&]{
         return profile.requested&&betaStatus.valid&&betaStatus.on&&betaStatus.witnessed!=0;
     };
@@ -621,7 +673,7 @@ int main(int argc,char** argv){
                 (chinese?cj(" · 肩键死区 "," · バンパーのデッドゾーン "):" · Bumper deadzone "):
                 (chinese?cj(" · 肩键满触 "," · バンパーの最大値 "):" · Bumper max "))+
                 std::to_string(((zeroBumper?pad.low:pad.high)+5)/10)+"%"+
-                (spreadDz?"":chinese?cj(" · 开合需开启「死区+满触」"," · 指同士の間隔に使うには「デッドゾーン+最大」をオンにしてください"):" · Enable Deadzone + Max for spread"));
+                (spreadDz?"":chinese?cj(" · 间距需使用「修正后的值」"," · 指同士の間隔に使うには「補正後の値」にしてください"):" · Use corrected values for spacing"));
             fullSide=-1;
             return;
         }
@@ -653,7 +705,7 @@ int main(int argc,char** argv){
             // Ring/pinky max recording moves that hand's window.
             if(fingerCount&&maxRow%4>=2)markPairAdopt(maxRow/4);
             message=missName(maxRow/4*5+1+maxRow%4)+(maxRow%4==0?(chinese?cj(" · 扳机"," · トリガー"):" · Trigger"):"")+(count?(chinese?cj(" · 满触已保存"," · 最大値を保存しました"):" · Max saved"):(chinese?cj(" · 读数不稳或行程不足，请重试"," · 入力が不安定か範囲が不足しています。もう一度お試しください"):" · Retry, unstable or short range"));
-            if(count&&maxRow%4==0&&!spreadDz)message+=chinese?cj(" · 开合需开启「死区+满触」"," · 指同士の間隔に使うには「デッドゾーン+最大」をオンにしてください"):" · Enable Deadzone + Max for spread";
+            if(count&&maxRow%4==0&&!spreadDz)message+=chinese?cj(" · 间距需使用「修正后的值」"," · 指同士の間隔に使うには「補正後の値」にしてください"):" · Use corrected values for spacing";
             toast(message);
             fullSide=-1;
             return;
@@ -746,15 +798,73 @@ int main(int argc,char** argv){
         confirmDialog=0;fullSide=-1;if(!batchLearning)learnSide=-1;
         if(dragMarker>=0){profile=dragBefore;dragMarker=-1;}
         if(dragLeak>=0){pairCfg=pairBefore;dragLeak=-1;}
+        if(keyboardTarget>=0){keyboardTarget=-1;keyboardText.clear();if(overlay)overlay->HideKeyboard();}
         wake.hide();
         cleanup.release(*overlay);
         iconReady=false;show=false;waitingVisible=false;buttons.clear();
         tracePanel(reason,0);
     };
+    if(preview){
+        // Deterministic state so every screen can be checked offline.
+        profile.requested=true;
+        for(auto& f:profile.fingers){f.selected=true;f.dynamic=false;f.threshold=.18;f.fullTouch=.82;}
+        profile.fingers[0].dynamic=true;profile.fingers[5].dynamic=true;
+        for(auto& sample:touchSamples)sample.cutoff=180;
+        bumpers[0].dynamic=true;bumpers[1].dynamic=false;
+        curlMode=13;actualMode=13;readyCurl=1;pairMapping={true,true};
+        if(previewPage=="separation-left-off")pairMapping={false,true};
+        betaStatus.valid=true;betaStatus.on=true;betaStatus.present=true;
+        betaStatus.witnessed=0x3ff;betaStatus.learned=0x3ff;
+        smoothing=75;spreadAmount=50;spreadEnabled=true;spreadMode=2;spreadDz=true;
+        autoLaunch=true;
+        for(int side=0;side<2;++side){
+            pairCfg[side].mode=2;pairCfg[side].saved=true;
+            pairCfg[side].leak={250,180};
+            pairCfg[side].measured={250,180};
+            calibDone[side]={true,true};
+            zoneCfg[side].enabled=true;
+            thumbs[side].enabled=true;thumbs[side].low=180;thumbs[side].high=820;
+        }
+        const int raw[5]={420,610,540,380,260};
+        const int out[5]={450,640,570,330,210};
+        for(int side=0;side<2;++side)for(int j=0;j<5;++j){
+            live[side*16+1+j*3]=raw[j];live[side*16+2+j*3]=out[j];
+        }
+        for(int side=0;side<2;++side){
+            live[32+4*side]=300;live[33+4*side]=520;live[34+4*side]=180;
+            live[35+side*4]=side?560:440;live[40+side]=540;live[42+side]=650;
+            live[44+side*2]=330;live[45+side*2]=210;
+            live[48+side*4]=250;live[49+side*4]=620;live[50+side*4]=480;live[51+side*4]=300;
+            live[56+side]=50;live[58+2*side]=220;live[59+2*side]=260;
+            live[64+5*side]=420;live[74+2*side]=450;live[75+2*side]=390;
+        }
+        quickPage=previewPage=="quick"||previewPage=="calibrating"||previewPage=="close"||previewPage=="quit";
+        pairPage=previewPage=="separation"||previewPage=="separation-input"
+            ||previewPage=="separation-left-off";
+        otherPage=previewPage=="general";
+        if(previewPage=="close")confirmDialog=1;
+        if(previewPage=="quit")confirmDialog=2;
+        if(previewPage=="detail-right"||previewPage=="detail-right-input")detailSide=1;
+        if(previewPage=="detail-input"){keyboardTarget=0;keyboardText="25";}
+        if(previewPage=="detail-right-input"){keyboardTarget=4;keyboardText="25";}
+        if(previewPage=="separation-input"){keyboardTarget=100;keyboardText="";}
+        if(previewPage=="calibrating"){
+            learnSide=0;batchLearning=true;batchPrepareUntil=true;
+            batchDeadline=live_meter::Clock::now()+std::chrono::seconds(2);
+            batchStarted=std::chrono::steady_clock::now();
+        }
+#ifdef FRAME_COMPAT_OBSERVATION_UI
+        compatVerdict="active";
+#endif
+        message=chinese?cj("更改立即生效。启动时恢复上次的开/关设置。","変更はその場で反映されます。起動時は前回のオン／オフが復元されます。")
+                       :"Changes apply immediately. The previous ON/OFF setting is restored at startup.";
+        previousMessage=message;
+        dirty=true;
+    }
     while(running&&(duration==0||std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<duration)){
         auto heartbeatNow=std::chrono::steady_clock::now();
 #ifdef FRAME_UI_ALL_FINGERS_BETA
-        if(auto* system=vr::VRSystem()){
+        if(auto* system=preview?nullptr:vr::VRSystem()){
             vr::VREvent_t global{};
             while(system->PollNextEvent(&global,sizeof(global))){
                 if(global.eventType==vr::VREvent_Quit)running=0;
@@ -766,20 +876,25 @@ int main(int argc,char** argv){
             }
         }
         if(!running)break;
-        const bool meterVisible=!wake.hidden&&cleanup.main&&overlay->IsOverlayVisible(cleanup.main);
+        const bool meterVisible=preview||(!wake.hidden&&cleanup.main&&overlay->IsOverlayVisible(cleanup.main));
         if(waitingVisible&&meterVisible){tracePanel("visible",0);waitingVisible=false;}
         if(!meterVisible&&dragging!=Slider::None)finishSlider();
         if(!meterVisible&&dragMarker>=0){profile=dragBefore;dragMarker=-1;dirty=true;}
         if(!meterVisible&&dragLeak>=0){pairCfg=pairBefore;dragLeak=-1;dirty=true;}
-        if(meterVisible!=wasVisible){wasVisible=meterVisible;dirty=true;meterBus.visible(meterVisible);}
+        if(meterVisible!=wasVisible){wasVisible=meterVisible;dirty=true;if(!preview)meterBus.visible(meterVisible);}
         if(meterVisible&&heartbeatNow>=nextDisplay){
             nextDisplay=heartbeatNow+std::chrono::milliseconds(15);
             live_meter::Samples nowSample{};uint64_t sampleAt=0;
-            bool good=meterBus.get(nowSample,sampleAt);
+            bool good=preview||meterBus.get(nowSample,sampleAt);
+            if(preview)nowSample=live;
             if(!good){nowSample.fill(-1);}
 
             for(unsigned v=0;v<live.size();++v)
                 if((v>=56&&v<58&&nowSample[v]!=live[v])||(nowSample[v]<0)!=(live[v]<0)||(nowSample[v]+5)/10!=(live[v]+5)/10)partialDirty=true;
+            // The separation state label (waiting/retest/measured) sits
+            // outside the partial-upload meter area, so a mode change
+            // needs a full redraw or the label goes stale.
+            if(pairPage&&(nowSample[56]!=live[56]||nowSample[57]!=live[57]))dirty=true;
             // Source changes also affect the static text in Quick setup.
             if(quickPage)for(int side=0;side<2;side++)for(int i=1;i<=4;i++){
                 const int n=side*16+1+i*3;
@@ -816,7 +931,7 @@ int main(int argc,char** argv){
             liveStamp=sampleAt;
         }
         if(pairStep>=0){
-            if(!meterVisible||!pairReady()){
+            if(!meterVisible||!pairReady(pairSide)){
                 pairStep=-1;pairSide=-1;toast(chinese?cj("分指采样已取消，保留原值。","指の分離補正の測定をキャンセルしました。以前の設定を保持します。"):"Capture cancelled. Previous settings kept.");
             }else if(heartbeatNow>=pairAt+std::chrono::milliseconds(1500)){
                 const int side=pairSide;
@@ -883,7 +998,7 @@ int main(int argc,char** argv){
             if(!calibSaved)message+=calibDoneSaveFailed();
             batchApplied.reset();dirty=true;
         }
-        if(heartbeatNow>=nextTouchPoll){
+        if(!preview&&heartbeatNow>=nextTouchPoll){
             nextTouchPoll=heartbeatNow+std::chrono::milliseconds(meterVisible?150:450);
             std::ifstream status(directory+"/touch-status.txt");
             char body[193]{};status.read(body,sizeof(body));
@@ -906,14 +1021,14 @@ int main(int argc,char** argv){
             if(!fullTouchAt)dirty=true;
         }
 #endif
-        if(heartbeatNow>=nextHeartbeat){
+        if(!preview&&heartbeatNow>=nextHeartbeat){
             meterBus.visible(meterVisible);
             nextHeartbeat=heartbeatNow+std::chrono::milliseconds(100);
             writeHeartbeat(directory,heartbeatSession,++heartbeatSequence,
                 static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(heartbeatNow.time_since_epoch()).count()),profileRevision);
         }
 #ifdef FRAME_UI_ALL_FINGERS_BETA
-        if(heartbeatNow>=nextHousekeeping){
+        if(!preview&&heartbeatNow>=nextHousekeeping){
             nextHousekeeping=heartbeatNow+std::chrono::milliseconds(meterVisible?60:250);
             {
                 std::error_code ec;
@@ -1029,7 +1144,7 @@ int main(int argc,char** argv){
         }
 #endif
         vr::VREvent_t event{};
-        {
+        if(!preview){
             std::ifstream broker(directory+"/"+brokerName);
             std::string content((std::istreambuf_iterator<char>(broker)),{});
             bool ready=content.size()<=128&&frame_settings::brokerReady(content,time(nullptr));
@@ -1049,9 +1164,14 @@ int main(int argc,char** argv){
         while(running&&!wake.hidden&&cleanup.main&&overlay->PollNextOverlayEvent(cleanup.main,&event,sizeof(event))){
             if(event.eventType==vr::VREvent_Quit){running=0;continue;}
             if(event.eventType==vr::VREvent_OverlayClosed){hidePanel("controlBarClose");break;}
-            if(!meterVisible)continue;
             if(event.eventType==vr::VREvent_KeyboardCharInput){
-                keyboardText+=event.data.keyboard.cNewInput;continue;
+                if(keyboardTarget>=0){
+                    const std::string added=event.data.keyboard.cNewInput;
+                    if(added=="\b"||added=="\x7f"){if(!keyboardText.empty())keyboardText.pop_back();}
+                    else keyboardText+=added;
+                    dirty=true;
+                }
+                continue;
             }
             if(event.eventType==vr::VREvent_KeyboardDone&&keyboardTarget>=0){
                 char fullText[64]{};
@@ -1088,12 +1208,13 @@ int main(int argc,char** argv){
                 }
                 keyboardTarget=-1;keyboardText.clear();dirty=true;continue;
             }
-            if(event.eventType==vr::VREvent_KeyboardClosed){keyboardTarget=-1;keyboardText.clear();continue;}
+            if(event.eventType==vr::VREvent_KeyboardClosed){keyboardTarget=-1;keyboardText.clear();dirty=true;continue;}
+            if(!meterVisible)continue;
             if(event.eventType==vr::VREvent_MouseMove){
                 if(dragging!=Slider::None&&event.trackedDeviceIndex==sliderDevice)setSlider(event.data.mouse.x);
                 if(dragMarker>=0){
                     const int row=dragMarker/2,kind=dragMarker%2;
-                    const double bx=guide::detailBarX(row/4);
+                    const double bx=guide::detailBarX;
                     const int v=int(std::lround((event.data.mouse.x-bx)*100./guide::detailBarW));
                     applyMarker(profile,row,kind,v);
                     dirty=true;
@@ -1187,6 +1308,9 @@ int main(int argc,char** argv){
                        x>=button.x&&x<button.x+button.w&&y>=button.y&&y<button.y+button.h)onGrip=true;
                 if(onGrip)continue;
             }
+            // The toast banner covers the detail pinky button row;
+            // clicks on it must not fall through to those buttons.
+            if(!confirmDialog&&heartbeatNow<noticeUntil&&x>=24&&x<1176&&y>=1096&&y<1162)continue;
             for(const auto& button:buttons)if(x>=button.x&&x<button.x+button.w&&y>=button.y&&y<button.y+button.h){
                 int action=button.action;
                 if(confirmDialog&&action!=821&&action!=822&&action!=824){break;}
@@ -1206,6 +1330,9 @@ int main(int argc,char** argv){
                 if(action>=800&&action<=803){
                     quickPage=action==800;pairPage=action==802;otherPage=action==803;
                     confirmDialog=0;noticeUntil={};dirty=true;buttons.clear();break;
+                }
+                if(action==804||action==805){
+                    detailSide=action-804;confirmDialog=0;noticeUntil={};dirty=true;buttons.clear();break;
                 }
                 if(action>=810&&action<=812){
                     const char* next=action==810?"en":action==811?"zh":"ja";
@@ -1229,8 +1356,31 @@ int main(int argc,char** argv){
                     }else toast(chinese?cj("保存失败，保留原值。","保存に失敗しました。以前の値を保持します。"):"Save failed. Previous value kept.");
                     dirty=true;break;
                 }
+                if(action==806||action==807){
+                    const int side=action-806;
+                    auto next=pairMapping;next[side]=!next[side];
+                    if(savePairMapping(next)){
+                        if(!next[side]){
+                            if(pairSide==side){pairStep=-1;pairSide=-1;}
+                            if(keyboardTarget>=100+side*2&&keyboardTarget<=101+side*2){
+                                keyboardTarget=-1;keyboardText.clear();
+                                if(overlay)overlay->HideKeyboard();
+                            }
+                        }
+                        toast(std::string(side?(chinese?cj("右手","右手"):"Right hand")
+                                              :(chinese?cj("左手","左手"):"Left hand"))
+                            +(next[side]
+                                ?(chinese?cj("无名指与小指映射：开启","の薬指・小指マッピング：オン"):" ring/pinky mapping: on")
+                                :(chinese?cj("无名指与小指映射：关闭（标准输入）","の薬指・小指マッピング：オフ（標準入力）"):" ring/pinky mapping: off (standard input)")));
+                    }else toast(chinese?cj("保存失败，保留原值。","保存に失敗しました。以前の値を保持します。"):"Save failed. Previous value kept.");
+                    dirty=true;break;
+                }
                 if(action==844||action==845){
                     const int side=action-844;
+                    if(!pairMapping[side]){
+                        toast(chinese?cj("这只手的无名指与小指映射已关闭。","この手の薬指・小指マッピングがオフです。"):"Ring/pinky mapping is off for this hand.");
+                        dirty=true;break;
+                    }
                     auto next=pairCfg;
                     if(next[side].measured[0]<0&&next[side].measured[1]<0){
                         toast(chinese?cj("没有可恢复的测量值，请先采集。","戻せる測定値がありません。先に測定してください。"):"No measured value to restore. Measure first.");
@@ -1276,6 +1426,10 @@ int main(int argc,char** argv){
                 }
                 if(action==847||action==848){
                     const int side=action-847;
+                    if(!pairMapping[side]){
+                        toast(chinese?cj("这只手的无名指与小指映射已关闭。","この手の薬指・小指マッピングがオフです。"):"Ring/pinky mapping is off for this hand.");
+                        dirty=true;break;
+                    }
                     auto next=pairCfg;
                     next[side].leak={250,250};
                     next[side].mode=2;next[side].saved=true;
@@ -1290,8 +1444,8 @@ int main(int argc,char** argv){
                 }
                 if(action==849||action==850){
                     const int side=action-849;
-                    if(!(effectiveMode()&4))toast(chinese?cj("无名指与小指映射已关闭。请用本页上方的按钮或「通用」页开启。","薬指・小指マッピングがオフです。この画面上部のボタンか「全般」タブでオンにしてください。"):"Ring/pinky mapping is off. Turn it on with the button above or in the General tab.");
-                    else if(!pairReady())toast(chinese?cj("请先开启补偿，等待手柄输入。","補正をオンにし、コントローラーの入力を待ってください。"):"Enable correction and wait for controllers.");
+                    if(!pairMapping[side])toast(chinese?cj("这只手的无名指与小指映射已关闭。请用这只手卡片上方的按钮开启。","この手の薬指・小指マッピングがオフです。この手のカード上部のボタンでオンにしてください。"):"Ring/pinky mapping is off for this hand. Turn it on at the top of this hand's card.");
+                    else if(!pairReady(side))toast(chinese?cj("请先开启补偿，等待手柄输入。","補正をオンにし、コントローラーの入力を待ってください。"):"Enable correction and wait for controllers.");
                     else if(!separation::wide(separation::ranges(live,side)))
                         toast(chinese?(side?cj("请先完成右手张开和握紧校准。","右手の開いた状態と握った状態の記録を先に完了してください。")
                                            :cj("请先完成左手张开和握紧校准。","左手の開いた状態と握った状態の記録を先に完了してください。"))
@@ -1330,24 +1484,18 @@ int main(int argc,char** argv){
                 }
                 if(action>=750&&action<=765){
                     keyboardTarget=action-750;keyboardText.clear();
-                    const int row=keyboardTarget/2,kind=keyboardTarget%2;
-                    // Initial text matches the number on the button
-                    // (displayed deadzone / displayed max endpoint).
-                    const int cur=kind?int(std::lround(frame_correction::fullTouchEndpoint(
-                        displayLowPct(profile,row)/100.,profile.fingers[row].fullTouch)*100))
-                                      :displayLowPct(profile,row);
-                    overlay->ShowKeyboardForOverlay(cleanup.main,vr::k_EGamepadTextInputModeNormal,
-                        vr::k_EGamepadTextInputLineModeSingleLine,0,
-                        kind?"Max % (25-100)":"Deadzone % (0-90)",3,
-                        std::to_string(cur).c_str(),0);
+                    const int kind=keyboardTarget%2;
+                    if(overlay->ShowKeyboardForOverlay(cleanup.main,vr::k_EGamepadTextInputModeNormal,
+                        vr::k_EGamepadTextInputLineModeSingleLine,vr::KeyboardFlag_Modal,
+                        kind?"Max % (25-100)":"Deadzone % (0-90)",3,"",0)!=vr::VROverlayError_None)
+                        keyboardTarget=-1;
                     dirty=true;break;
                 }
                 if(action>=770&&action<=773){
                     keyboardTarget=100+(action-770);keyboardText.clear();
-                    const int side=(action-770)/2,j=(action-770)%2;
-                    overlay->ShowKeyboardForOverlay(cleanup.main,vr::k_EGamepadTextInputModeNormal,
-                        vr::k_EGamepadTextInputLineModeSingleLine,0,"Leak % (0-60)",3,
-                        std::to_string(pairCfg[side].leak[j]/10).c_str(),0);
+                    if(overlay->ShowKeyboardForOverlay(cleanup.main,vr::k_EGamepadTextInputModeNormal,
+                        vr::k_EGamepadTextInputLineModeSingleLine,vr::KeyboardFlag_Modal,"Leak % (0-60)",3,"",0)!=vr::VROverlayError_None)
+                        keyboardTarget=-1;
                     dirty=true;break;
                 }
                 if(action==830||action==831){
@@ -1377,8 +1525,8 @@ int main(int argc,char** argv){
                     }
                     spreadDz=!spreadDz;
                     meterBus.setSpreadDeadzone(spreadDz);
-                    toast(spreadDz?(chinese?cj("开合使用扳机、肩键各自的死区和满触。请开启补偿。","指同士の間隔には、トリガーとバンパーそれぞれのデッドゾーンと最大値を使います。補正をオンにしてください。"):"Spread uses separate trigger and bumper deadzones and maxima. Enable correction."):
-                        (chinese?cj("开合按电容比例计算，不使用死区和满触。","指同士の間隔は、バンパーとトリガーの生の静電容量の比率で決まります。"):"Spread uses the raw bumper and trigger ratio."));
+                    toast(spreadDz?(chinese?cj("间距计算改用修正后的值。请开启补偿。","間隔の計算に補正後の値を使います。補正をオンにしてください。"):"Spacing now uses corrected values. Enable correction."):
+                        (chinese?cj("间距计算改用原始值。","間隔の計算に生の値を使います。"):"Spacing now uses raw values."));
                     dirty=true;break;
                 }
                 if(action==701){
@@ -1460,19 +1608,17 @@ int main(int argc,char** argv){
                     message=chinese?cj("请先完成或取消拇指采样。","先に親指の測定を完了するか、キャンセルしてください。"):"Finish or cancel thumb capture first.";
                     dirty=true;break;
                 }
-                if((action>=401&&action<=404)||action==708){
+                if(action==401||action==403||action==404||action==708){
                     int wanted=action==708?13:curlMode;
                     if(action==401)wanted=(curlMode&~3)|((1+(curlMode&3))%3);
-                    if(action==402)wanted^=4;
                     if(action==403)wanted^=8;
                     if(action==404)wanted=0;
                     const auto tmp=modePath+".tmp";
                     std::ofstream mf(tmp);mf<<wanted<<'\n';mf.close();
                     if(mf&&std::rename(tmp.c_str(),modePath.c_str())==0){
-                      curlMode=wanted;
+                      curlMode=wanted;loadPairMapping();
                       std::string label;
                       if(action==401)label=std::string(chinese?cj("食指和中指  ·  ","人差し指と中指 · "):"Index and middle  ·  ")+((wanted&3)==1?(chinese?cj("自动","自動"):"Auto"):(wanted&3)==2?(chinese?cj("混合","混合"):"Hybrid"):(chinese?cj("原生","標準"):"Native"));
-                      if(action==402)label=(wanted&4)?(chinese?cj("无名指和小指已自动选择输入","薬指と小指は自動入力を使用しています"):"Ring and pinky use automatic input"):(chinese?cj("无名指和小拇指已恢复原生","薬指と小指を標準入力に戻しました"):"Ring and pinky returned to native");
                       if(action==403)label=(wanted&8)?(chinese?cj("已开启拇指电容估算","親指の推定をオンにしました"):"Thumb estimation on"):(chinese?cj("拇指已恢复原生","親指の推定をオフにしました"):"Thumb estimation off");
                       if(action==708)label=chinese?cj("已开启五指映射，优先使用电容输入。","マッピングをオンにしました。静電容量入力を優先します。"):"Mapping on. Capacitive input takes priority.";
                       if(action==404)label=chinese?cj("手骨已恢复原生，保留校准设置","標準の骨格入力に戻しました。キャリブレーション値は保持されます"):"Native skeleton selected. Calibration retained.";
@@ -1591,7 +1737,7 @@ int main(int argc,char** argv){
                             break;
                         }
                         if(op==4&&(!w.enabled||!w.dynamic)){
-                            toast(chinese?cj("请先启用肩键并选择动态模式。","バンパーの補正を有効にし、まず自動モードを選択してください。"):"Enable bumper correction and select Auto first.");
+                            toast(chinese?cj("请先启用肩键并选择学习值。","バンパーの補正を有効にし、まずデッドゾーンを学習値にしてください。"):"Enable bumper correction and select the learned deadzone first.");
                             break;
                         }
                         learnBumper=true;zeroBumper=op==4;
@@ -1715,7 +1861,7 @@ int main(int argc,char** argv){
                 if(!applied||!saved){profile=priorProfile;frame_settings::saveFile(directory+"/beta-live-profile.txt",profile);frame_settings::saveFile(path,profile);++profileRevision;toast(chinese?cj("设置保存失败，请重试。","保存に失敗しました。もう一度お試しください。"):"Save failed. Try again.");}
                 else if(action==100)toast(profile.requested?(chinese?cj("已开启补偿设置，等待手柄就绪。","補正をオンにしました。入力を待っています。"):"Correction enabled. Waiting for input."):(chinese?cj("补偿已关闭，电容不再校准。","補正をオフにしました。静電容量のキャリブレーションは無効です。"):"Correction off. Capacitive calibration disabled."));
                 else if(action<32){unsigned j=unsigned(action)/4;const auto& f=profile.fingers[j];
-                    std::string v=action%4==0?(f.selected?(chinese?cj("补偿已启用","補正オン"):"enabled"):(chinese?cj("补偿已停用","補正オフ"):"disabled")):action%4==1?(f.dynamic?(chinese?cj("学习模式","自動（学習）"):"learning mode"):(chinese?cj("手动模式","手動モード"):"manual mode")):(chinese?cj("已保存手动死区","手動デッドゾーンを保存"):"manual deadzone saved");
+                    std::string v=action%4==0?(f.selected?(chinese?cj("补偿已启用","補正オン"):"enabled"):(chinese?cj("补偿已停用","補正オフ"):"disabled")):action%4==1?(f.dynamic?(chinese?cj("死区：学习值","デッドゾーン：学習値"):"deadzone: learned"):(chinese?cj("死区：手动（固定）","デッドゾーン：手動（固定）"):"deadzone: manual (fixed)")):(chinese?cj("已保存手动死区","手動デッドゾーンを保存"):"manual deadzone saved");
                     toast(missName(j/4*5+1+j%4)+"  ·  "+v);}
                 else {toast(chinese?cj("死区已保存。","デッドゾーンを保存しました。"):"Deadzone saved.");}
                 dirty=true;break;
@@ -1724,12 +1870,12 @@ int main(int argc,char** argv){
             }
         }
         #ifdef FRAME_CURL
-        if(std::chrono::steady_clock::now()>=nextThumb){
+        if(!preview&&std::chrono::steady_clock::now()>=nextThumb){
             nextThumb=std::chrono::steady_clock::now()+std::chrono::milliseconds(180);
             int ok=0,l=-1,r=-1,v=0,requestedMode=0;
             std::ifstream requestFile(modePath);
             if((requestFile>>requestedMode)&&requestedMode>=0&&requestedMode<=30&&(requestedMode&3)!=3&&(requestedMode&15)!=curlMode){
-                curlMode=requestedMode&15;dirty=true;
+                curlMode=requestedMode&15;loadPairMapping();dirty=true;
             }
             std::ifstream tf(directory+"/thumb.txt");std::error_code ec;
             auto stamp=std::filesystem::last_write_time(directory+"/thumb.txt",ec);
@@ -1751,8 +1897,11 @@ int main(int argc,char** argv){
         const bool restoring=wake.hidden&&wake.poll(heartbeatNow);
         if(restoring){dirty=true;iconReady=false;}
         if((!wake.hidden||restoring)&&(dirty||partialDirty)&&(meterVisible||!iconReady)){
-            const bool onlyMeters=partialDirty&&!dirty&&iconReady;
+            // A confirm dialog covers the meter area; partial repaints
+            // would paint gauges over it, so redraw fully while it is up.
+            const bool onlyMeters=partialDirty&&!dirty&&iconReady&&!confirmDialog;
             auto cr=cleanup.cr;cairo_save(cr);
+            guide::setTextCheck(!onlyMeters);
             if(!onlyMeters){cairo_set_source_rgb(cr,.047,.075,.106);cairo_paint(cr);buttons.clear();}
 
             const auto drawTopbar=[&](int page,const std::string& sub){
@@ -1764,7 +1913,7 @@ int main(int argc,char** argv){
                 const char* langs[3]={"English","中文","日本語"};
                 const bool active[3]={!chinese,japanese==false&&chinese,japanese};
                 for(int i=0;i<3;++i)
-                    guide::action(cr,buttons,810+i,880+i*100,8,94,44,langs[i],active[i]?1:0);
+                    guide::action(cr,buttons,810+i,i==0?856:(i==1?966:1072),8,i==1?100:104,44,langs[i],active[i]?1:0);
                 const std::string tabs[4]={
                     tr(cj("简单设置","簡単設定"),"Quick setup"),
                     tr(cj("详细设置","詳細設定"),"Fine tuning"),
@@ -1776,7 +1925,7 @@ int main(int argc,char** argv){
             const auto drawConfirm=[&]{
                 if(onlyMeters||!confirmDialog)return;
                 const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:en);};
-                cairo_set_source_rgba(cr,.01,.035,.06,.81);cairo_paint(cr);buttons.clear();
+                cairo_set_source_rgba(cr,.01,.035,.06,.81);cairo_paint(cr);buttons.clear();guide::textRects().clear();
                 guide::box(cr,240,380,720,400,20,.07,.11,.16);
                 guide::fit(cr,288,452,624,28,confirmDialog==1
                     ?tr(cj("关闭设置画面吗？","設定画面を閉じますか？"),"Close settings?")
@@ -1808,8 +1957,10 @@ int main(int argc,char** argv){
 #include "detail-panel.inc"
             }
             if(!onlyMeters)drawConfirm();
-            if(!onlyMeters&&notifying&&!phase.busy&&!confirmDialog)
-                guide::banner(cr,localized(message),guide::problem(localized(message)),1096);
+            // Redrawn on partial frames too: the detail gauges repaint
+            // into the banner strip and would otherwise cut into it.
+            if(notifying&&!phase.busy&&!confirmDialog)
+                guide::textRects().clear(),guide::banner(cr,localized(message),guide::problem(localized(message)),1096);
             if(phase.busy){
                 const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:en);};
                 const auto handName=[&](int side){
@@ -1888,6 +2039,10 @@ int main(int argc,char** argv){
                 guide::modal(cr,buttons,phase,chinese,pose,target,leftStatus,rightStatus,note,701);
             }
             cairo_restore(cr);
+            if(preview){
+                cairo_surface_flush(cleanup.surface);
+                return cairo_surface_write_to_png(cleanup.surface,snapshot.c_str())==CAIRO_STATUS_SUCCESS?0:1;
+            }
             const bool creating=!iconReady;
             auto& h=creating?cleanup.pending:static_cast<Handles&>(cleanup);
             bool ok=texture.update(cleanup.surface,onlyMeters,otherPage?3:pairPage?2:quickPage?0:1);

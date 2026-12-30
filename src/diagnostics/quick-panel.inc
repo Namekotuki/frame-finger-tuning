@@ -27,10 +27,10 @@ if(!onlyMeters){
             :done1?tr(cj("1 ✓ 已记录 → 下一步 2","1 ✓ 記録済み → 次は 2"),"1 ✓ Recorded → next is 2")
             :tr(cj("从 1 开始","1 から"),"Start at 1"),.43,.92,.79,true);
         // Next step is highlighted; recorded steps stay marked.
-        guide::action(cr,buttons,830+(int)side,x+20,664,246,84,
+        guide::action(cr,buttons,830+(int)side,x+16,664,254,84,
             tr(cj("1. 记录张开状态","1. 開いた状態を記録"),"1. Record open hand"),
             learnSide==(int)side?1:(!done1?1:(done2?0:2)));
-        guide::action(cr,buttons,832+(int)side,x+274,664,246,84,
+        guide::action(cr,buttons,832+(int)side,x+274,664,254,84,
             tr(cj("2. 记录握紧状态","2. 握った状態を記録"),"2. Record grip"),
             fullSide==(int)side?1:(done1&&!done2?1:(done2?2:0)));
         if(done1)guide::fit(cr,x+20,782,246,16,"✓ "+tr(cj("已记录","記録済み"),"Recorded"),.43,.92,.79,true);
@@ -43,6 +43,5 @@ if(!onlyMeters){
     guide::toggle(cr,buttons,100,24,964,1152,76,
         profile.requested?tr(cj("补偿：开启","補正：オン"),"Correction: on"):tr(cj("补偿：关闭","補正：オフ"),"Correction: off"),
         profile.requested);
-    if(learnSide>=0||fullSide>=0)guide::banner(cr,learnSide>=0?tr(cj("请张开手指，等待记录完成…","指を開いたまま、記録が終わるまで待ってください…"),"Hold your hand open while recording…"):tr(cj("请握紧，等待记录完成…","握ったまま、記録が終わるまで待ってください…"),"Hold your grip while recording…"),false,1056);
 }
 guide::meters(cr,chinese,live,guide::quickMetersY);

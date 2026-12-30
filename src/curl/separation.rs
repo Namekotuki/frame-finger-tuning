@@ -26,11 +26,14 @@ fn parse(text: &str) -> Option<[u64; 2]> {
         for x in measured.iter_mut().take(extra) {
             *x = words.next()?.parse().ok()?;
         }
+        // Match the settings UI's validity rule: the measured window is
+        // only meaningful (and only checked) once a measurement exists.
         if extra > 0
             && (!measured[..2].iter().all(|x| (-1..=600).contains(x))
-                || ![(measured[2], measured[3]), (measured[4], measured[5])]
-                    .iter()
-                    .all(|&(a, b)| a >= 0 && b <= 1000 && b >= a + 50))
+                || (measured[..2].iter().any(|x| *x >= 0)
+                    && ![(measured[2], measured[3]), (measured[4], measured[5])]
+                        .iter()
+                        .all(|&(a, b)| a >= 0 && b <= 1000 && b >= a + 50)))
         {
             return None;
         }

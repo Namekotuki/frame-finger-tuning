@@ -7,6 +7,49 @@ pub fn effective(mode: u32) -> u32 {
     mode & 15
 }
 
+// Per-hand ring/pinky mapping lives in ring-pinky-mapping.txt:
+// "FRAME_RING_PINKY_MAPPING_1 <left> <right> <global-or>".
+// curl-mode.txt bit 4 stays the OR of both hands so an older driver
+// (which only knows the global bit) still maps both hands instead of
+// rejecting the mode. The stored global-or lets us tell an external
+// global toggle (old UI, enable/disable scripts) apart from the split
+// setting: if bit 4 no longer matches it, both hands follow bit 4.
+pub fn parse_pair_mapping(text: &str) -> Option<(u32, bool)> {
+    let mut words = text.split_whitespace();
+    if words.next()? != "FRAME_RING_PINKY_MAPPING_1" {
+        return None;
+    }
+    let left = words.next()?;
+    let right = words.next()?;
+    let global = words.next()?;
+    if words.next().is_some() || ![left, right, global].iter().all(|v| matches!(*v, "0" | "1")) {
+        return None;
+    }
+    let mask = u32::from(left == "1") | (u32::from(right == "1") << 1);
+    // The stored global bit must be the OR of the two hands.
+    if (global == "1") != (mask != 0) {
+        return None;
+    }
+    Some((mask, global == "1"))
+}
+
+pub fn pair_mapping_mask(mode: u32, saved: Option<(u32, bool)>) -> u32 {
+    let global = mode & 4 != 0;
+    match saved {
+        Some((mask, stored_global)) if stored_global == global => mask,
+        _ => if global { 3 } else { 0 },
+    }
+}
+
+pub fn side_mode(mode: u32, side: usize, pair_mask: u32) -> u32 {
+    let mode = effective(mode);
+    if pair_mask & (1 << side) != 0 {
+        mode | 4
+    } else {
+        mode & !4
+    }
+}
+
 // A steady capacitance, even zero, is valid. Only estimate missing fingers.
 // Report the actual native sources, excluding any unresolvable joints.
 pub fn fill_missing(
@@ -108,6 +151,37 @@ mod tests {
             assert_eq!(effective(mode | 16), mode);
         }
     }
+    #[test]
+    fn pair_mapping_split_and_legacy_fallback() {
+        // Legacy global setting: no file, both hands follow bit 4.
+        assert_eq!(pair_mapping_mask(13, None), 3);
+        assert_eq!(pair_mapping_mask(9, None), 0);
+        // Split setting with matching global-or.
+        let split = parse_pair_mapping("FRAME_RING_PINKY_MAPPING_1 0 1 1\n");
+        assert_eq!(split, Some((2, true)));
+        assert_eq!(pair_mapping_mask(13, split), 2);
+        assert_eq!(side_mode(13, 0, 2), 9);
+        assert_eq!(side_mode(13, 1, 2), 13);
+        // External global toggle off: both hands follow bit 4, and the
+        // split returns when the global bit is restored (disable/enable).
+        assert_eq!(pair_mapping_mask(9, split), 0);
+        assert_eq!(pair_mapping_mask(13, split), 2);
+        // Both off, then a legacy global-on: both hands on.
+        let off = parse_pair_mapping("FRAME_RING_PINKY_MAPPING_1 0 0 0");
+        assert_eq!(pair_mapping_mask(13, off), 3);
+        // Malformed files fall back to the global bit.
+        for bad in [
+            "",
+            "FRAME_RING_PINKY_MAPPING_1 0 1 0",
+            "FRAME_RING_PINKY_MAPPING_1 2 1 1",
+            "FRAME_RING_PINKY_MAPPING_1 0 1 1 junk",
+            "FRAME_RING_PINKY_MAPPING_2 0 1 1",
+        ] {
+            assert_eq!(parse_pair_mapping(bad), None);
+            assert_eq!(pair_mapping_mask(13, parse_pair_mapping(bad)), 3);
+        }
+    }
+
     #[test]
     fn round_trip_sign_flip_and_independent_joints() {
         let open = [Bone {

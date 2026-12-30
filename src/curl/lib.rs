@@ -12,6 +12,13 @@ mod smoothing;
 mod thumb;
 static REF: OnceLock<[Hand; 4]> = OnceLock::new();
 static MODE: AtomicU32 = AtomicU32::new(0);
+// Resolved per-hand ring/pinky mapping mask (bit 0 left, bit 1 right).
+// 3 until the first maintenance pass reads the settings files.
+static PAIR_MAPPING: AtomicU32 = AtomicU32::new(3);
+fn side_modes(mode: u32) -> [u32; 2] {
+    let mask = PAIR_MAPPING.load(Acquire);
+    [0, 1].map(|side| native::side_mode(mode, side, mask))
+}
 static SESSION: AtomicU64 = AtomicU64::new(0);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 fn ms() -> u64 {
@@ -113,7 +120,7 @@ pub extern "C" fn framecurl_skeleton_devices(devices: u64) {
     SKELETON_DEVICES.store(devices, Release);
     SKELETON_UNTIL.store(if devices == 0 { 0 } else { ms() + 650 }, Release);
 }
-fn route_masks(ids: [u32; 2], mode: u32, scalar: u32, devices: u64) -> (u32, u32) {
+fn route_masks(ids: [u32; 2], modes: [u32; 2], scalar: u32, devices: u64) -> (u32, u32) {
     let mut hands = 0;
     for (side, id) in ids.into_iter().enumerate() {
         if (1..64).contains(&id) && devices & (1u64 << id) != 0 {
@@ -121,16 +128,15 @@ fn route_masks(ids: [u32; 2], mode: u32, scalar: u32, devices: u64) -> (u32, u32
         }
     }
     let caps = hands & scalar;
-    (
-        if mode & 7 != 0 {
-            hands
-        } else if mode & 8 != 0 {
-            caps
-        } else {
-            0
-        },
-        caps,
-    )
+    let mut routed = 0;
+    for side in 0..2 {
+        if modes[side] & 7 != 0 {
+            routed |= hands & (1 << side);
+        } else if modes[side] & 8 != 0 {
+            routed |= caps & (1 << side);
+        }
+    }
+    (routed, caps)
 }
 fn connected(t: u64) -> u64 {
     if SKELETON_UNTIL.load(Acquire) > t {
@@ -146,20 +152,22 @@ fn bindings(t: u64) -> [u32; 2] {
         [NONE; 2]
     }
 }
-fn routes(ids: [u32; 2], mode: u32) -> (u32, u32) {
+fn routes(ids: [u32; 2], modes: [u32; 2]) -> (u32, u32) {
     let t = ms();
-    route_masks(ids, mode, routing::matching(ids, bindings(t)), connected(t))
+    route_masks(ids, modes, routing::matching(ids, bindings(t)), connected(t))
 }
 #[test]
 fn independent_bone_route_requires_identity_and_connection() {
     let ids = [4, 3];
-    assert_eq!(route_masks(ids, 13, 0, 24), (3, 0));
-    assert_eq!(route_masks(ids, 13, 1, 24), (3, 1));
-    assert_eq!(route_masks(ids, 13, 3, 16), (1, 1));
-    assert_eq!(route_masks(ids, 13, 3, 0), (0, 0));
-    assert_eq!(route_masks([64, 0], 13, 3, u64::MAX), (0, 0));
-    assert_eq!(route_masks(ids, 8, 0, 24), (0, 0));
-    assert_eq!(route_masks(ids, 0, 0, 24), (0, 0));
+    assert_eq!(route_masks(ids, [13, 13], 0, 24), (3, 0));
+    assert_eq!(route_masks(ids, [13, 13], 1, 24), (3, 1));
+    assert_eq!(route_masks(ids, [13, 13], 3, 16), (1, 1));
+    assert_eq!(route_masks(ids, [13, 13], 3, 0), (0, 0));
+    assert_eq!(route_masks([64, 0], [13, 13], 3, u64::MAX), (0, 0));
+    assert_eq!(route_masks(ids, [8, 8], 0, 24), (0, 0));
+    assert_eq!(route_masks(ids, [0, 0], 0, 24), (0, 0));
+    // Ring/pinky-only mode with the left hand unmapped routes right only.
+    assert_eq!(route_masks(ids, [0, 4], 3, 24), (2, 3));
 }
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_hands(left: u32, right: u32) {
@@ -209,7 +217,7 @@ fn joints(side: usize) -> [i32; 2] {
     let stamp = METER_TIME[side].load(Acquire);
     if stamp == 0
         || ms().saturating_sub(stamp) > 120
-        || METER_MODE[side].load(Acquire) != MODE.load(Acquire)
+        || METER_MODE[side].load(Acquire) != side_modes(MODE.load(Acquire))[side]
     {
         return [-1; 2];
     }
@@ -293,9 +301,9 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
     if REF.get().is_none() {
         return;
     }
-    let mode = MODE.load(Acquire);
+    let modes = side_modes(MODE.load(Acquire));
     let ids = SELECTED.get();
-    let (hands, caps) = routes(ids, mode);
+    let (hands, caps) = routes(ids, modes);
     for (side, id) in ids.into_iter().enumerate() {
         if hands & (1 << side) == 0 {
             continue;
@@ -306,7 +314,7 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
             } else {
                 0
             },
-            mode,
+            modes[side],
         );
         let off = 62 + side * 5;
         dest[72 + side] = level.pads[3].map_or(-1, |v| (v * 1000.).round() as i32);
@@ -328,7 +336,7 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         }
         let last = METER_TIME[side].load(Acquire);
         let fresh =
-            last > 0 && ms().saturating_sub(last) < 120 && METER_MODE[side].load(Acquire) == mode;
+            last > 0 && ms().saturating_sub(last) < 120 && METER_MODE[side].load(Acquire) == modes[side];
         if fresh && caps & (1 << side) != 0 {
             for j in 0..2 {
                 let out = f32::from_bits(METER_INDEX_PADS[side][j].load(Relaxed));
@@ -501,6 +509,10 @@ pub extern "C" fn framecurl_maintenance() {
     } else {
         0
     };
+    let saved_pair = fs::read_to_string(home().join("ring-pinky-mapping.txt"))
+        .ok()
+        .and_then(|text| native::parse_pair_mapping(&text));
+    PAIR_MAPPING.store(native::pair_mapping_mask(mode, saved_pair), Release);
     if REF.get().is_none() {
         if let Some(poses) = get_refs() {
             let _ = REF.set(poses);
@@ -514,7 +526,7 @@ pub extern "C" fn framecurl_maintenance() {
     MODE.store(mode, Release);
     let cnt = COUNTS.each_ref().map(|v| v.load(Relaxed));
     let peak = LARGEST.each_ref().map(|v| v.load(Relaxed));
-    let (hands, scalar_hands) = routes(ids, mode);
+    let (hands, scalar_hands) = routes(ids, side_modes(mode));
     let live = hands != 0;
     let caps = ids.map(channels::status);
     let thumb = ids.map(|i| {
@@ -546,7 +558,7 @@ pub extern "C" fn framecurl_maintenance() {
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
     let [lf, rf] = [0, 1].map(|side| {
         let t = METER_TIME[side].load(Acquire);
-        if live && t != 0 && ms().saturating_sub(t) < 120 && METER_MODE[side].load(Acquire) == mode
+        if live && t != 0 && ms().saturating_sub(t) < 120 && METER_MODE[side].load(Acquire) == side_modes(mode)[side]
         {
             NATIVE_MASK[side].load(Relaxed) as i32
         } else {
@@ -583,12 +595,12 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     CALLS.fetch_add(1, Relaxed);
     let pass = || orig(this, h, range, bones, n);
     let id = (h >> 32) as u32;
-    let mode = MODE.load(Acquire);
+    let global_mode = MODE.load(Acquire);
     if range != 1
         || n != 31
         || id == 0
         || id >= 64
-        || mode == 0
+        || global_mode == 0
         || bones.is_null()
         || !bones.is_aligned()
     {
@@ -599,7 +611,11 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     let Some(side) = ids.iter().position(|v| *v == id) else {
         return pass();
     };
-    let (hands, caps) = routes(ids, mode);
+    let mode = side_modes(global_mode)[side];
+    if mode == 0 {
+        return pass();
+    }
+    let (hands, caps) = routes(ids, side_modes(global_mode));
     if hands & (1 << side) == 0 {
         return pass();
     }
@@ -747,7 +763,7 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     let rc = orig(this, h, range, output.as_ptr(), n);
     if rc == 0 {
         #[cfg(target_os = "linux")]
-        relay::publish(side, native::effective(mode) as u8, &output);
+        relay::publish(side, mode as u8, &output);
         for (dest, v) in METER_INDEX_PADS[side].iter().zip(index_pads) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }

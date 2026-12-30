@@ -161,7 +161,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
 
     struct Settings {
         unsigned smooth=finger_smoothing::initial, spread=finger_smoothing::initialSpread, mode=0;
-        bool deadzone=false;
+        bool deadzone=false, spreadEnabled=true;
     } diskSettings, nextSettings;
     void exchangeFiles(){
         std::unique_lock<std::mutex> lock(fileMutex,std::try_to_lock);
@@ -210,6 +210,7 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
                 settings.mode=finger_smoothing::loadMode(statePath("settings-ui/spread-mode.txt"));
                 settings.deadzone=finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1;
                 settings.spread=finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread);
+                settings.spreadEnabled=finger_smoothing::load(statePath("settings-ui/spread-enabled.txt"),1)!=0;
             }
             framecurl_maintenance();
             std::unique_lock<std::mutex> lock(fileMutex);
@@ -1178,7 +1179,7 @@ public:
             if(dz==1||dz==2)framecurl_spread_deadzone(dz==2);
             else if(disk)framecurl_spread_deadzone(diskSettings.deadzone);
             if(fan>=1&&fan<=101)framecurl_spread(fan-1);
-            else if(disk)framecurl_spread(diskSettings.spread);
+            else if(disk)framecurl_spread(diskSettings.spreadEnabled?diskSettings.spread:0);
             if(bus.requested(at)){
                 live_meter::Samples levels;
                 framecurl_levels(levels.data(),levels.size());

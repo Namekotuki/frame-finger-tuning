@@ -1,4 +1,6 @@
 #pragma once
+#include <cstdio>
+#include <cstdlib>
 // Shared by the live dashboard and its offline rendering tests.
 namespace guide {
 using Clock=std::chrono::steady_clock;
@@ -16,15 +18,50 @@ inline Progress progress(Time now,Time at,bool busy,bool prepare,double preparat
 }
 inline std::string remaining(const Progress& state){return std::to_string(state.tenth/10)+"."+std::to_string(state.tenth%10)+" s";}
 inline bool problem(const std::string& s){for(auto k:{"失败","没有","不足","未能","请先","请等待","无法","取消","未成功","重试","重测","请重做","再試行","再測定","キャンセル","できません","失敗","不足","不安定","もう一度","未完了","Retry","failed","Failed","Wait for","cancelled","not ready","not be confirmed","Not enough"})if(s.find(k)!=std::string::npos)return true;return false;}
+// Preview-only guard: record drawn text rects so later opaque boxes or
+// other text covering them are reported (FFT_WARN_TEXT_OVERFLOW=1).
+struct TextRect{double x,y,w,h;std::string s;};
+inline std::vector<TextRect>& textRects(){static std::vector<TextRect> v;return v;}
+inline bool& textCheck(){static bool on=false;return on;}
+inline void setTextCheck(bool on){textCheck()=on;if(on)textRects().clear();}
+inline bool warnOverflow();
+inline void warnCovered(double x,double y,double w,double h,const char* what){
+ if(!textCheck()||!warnOverflow())return;
+ for(const auto& t:textRects()){
+  const double ox=std::min(x+w,t.x+t.w)-std::max(x,t.x);
+  const double oy=std::min(y+h,t.y+t.h)-std::max(y,t.y);
+  if(ox>3&&oy>3&&ox*oy>40)
+   std::fprintf(stderr,"[text-covered] %s covers %.0fx%.0f of: %s\n",what,ox,oy,t.s.c_str());
+ }
+}
 inline void box(cairo_t* cr,double x,double y,double w,double h,double r,double a,double b,double c){
+ warnCovered(x,y,w,h,"box");
  cairo_new_sub_path(cr);cairo_arc(cr,x+w-r,y+r,r,-1.5708,0);cairo_arc(cr,x+w-r,y+h-r,r,0,1.5708);
  cairo_arc(cr,x+r,y+h-r,r,1.5708,3.14159);cairo_arc(cr,x+r,y+r,r,3.14159,4.71239);cairo_close_path(cr);cairo_set_source_rgb(cr,a,b,c);cairo_fill(cr);
+}
+// Preview builds set FFT_WARN_TEXT_OVERFLOW=1 to catch text that only
+// fits by shrinking, or that runs past the 1200px panel edge.
+inline bool warnOverflow(){
+ static const bool on=std::getenv("FFT_WARN_TEXT_OVERFLOW")!=nullptr;
+ return on;
 }
 inline void fit(cairo_t* cr,double x,double y,double w,double size,const std::string& s,double r=.93,double g=.96,double b=.99,bool center=false){
  size*=1.18; // VR readability: ~18% larger than the previous panel text
  cairo_text_extents_t ext{};cairo_set_font_size(cr,size);cairo_text_extents(cr,s.c_str(),&ext);
+ if(warnOverflow()&&(ext.width>w*1.08||x+w>1200.))
+  std::fprintf(stderr,"[text-overflow] x=%.0f w=%.0f text=%.0fpx: %s\n",x,w,ext.width,s.c_str());
  if(ext.width>w){size*=w/std::max(1.,ext.width);cairo_set_font_size(cr,size);cairo_text_extents(cr,s.c_str(),&ext);}
- cairo_set_source_rgb(cr,r,g,b);cairo_move_to(cr,x+(center?(w-ext.width)/2:0)-ext.x_bearing,y);cairo_show_text(cr,s.c_str());
+ const double tx=x+(center?(w-ext.width)/2:0);
+ if(textCheck()&&warnOverflow()){
+  for(const auto& t:textRects()){
+   const double ox=std::min(tx+ext.width,t.x+t.w)-std::max(tx,t.x);
+   const double oy=std::min(y,t.y+t.h)-std::max(y-size,t.y);
+   if(ox>3&&oy>3&&ox*oy>40)
+    std::fprintf(stderr,"[text-overlap] '%s' overlaps '%s' by %.0fx%.0f\n",s.c_str(),t.s.c_str(),ox,oy);
+  }
+  textRects().push_back({tx,y-size,ext.width,size,s});
+ }
+ cairo_set_source_rgb(cr,r,g,b);cairo_move_to(cr,tx-ext.x_bearing,y);cairo_show_text(cr,s.c_str());
 }
 // Wrap long explanations instead of shrinking them. Breaks at spaces when
 // present and between CJK characters otherwise. Returns the line count.
@@ -56,6 +93,8 @@ inline int wrap(cairo_t* cr,double x,double y,double w,double size,double lineH,
   line+=ch;
  }
  if(!line.empty())lines.push_back(line);
+ if(warnOverflow()&&int(lines.size())>maxLines)
+  std::fprintf(stderr,"[text-overflow] wrap needs %zu lines, max %d: %s\n",lines.size(),maxLines,s.c_str());
  int shown=0;
  for(const auto& l:lines){
   if(shown>=maxLines)break;
@@ -66,15 +105,15 @@ inline int wrap(cairo_t* cr,double x,double y,double w,double size,double lineH,
 }
 // Button states: 1 = on/main (green), 2 = done (dark green), 3 = danger
 // (red), -1 = disabled (dim), 0 = normal.
-inline void action(cairo_t* cr,std::vector<Button>& buttons,int id,double x,double y,double w,double h,const std::string& label,int state=0){
+inline void action(cairo_t* cr,std::vector<Button>& buttons,int id,double x,double y,double w,double h,const std::string& label,int state=0,double textSize=21){
  buttons.push_back({x,y,w,h,id,label});
  if(state==1)box(cr,x,y,w,h,12,.35,.90,.75);
  else if(state==2)box(cr,x,y,w,h,12,.06,.33,.30);
  else if(state==3)box(cr,x,y,w,h,12,.45,.16,.20);
  else if(state<0)box(cr,x,y,w,h,12,.14,.185,.23);
  else box(cr,x,y,w,h,12,.17,.24,.31);
- if(state==1)fit(cr,x+8,y+h/2+10,w-16,24,label,.045,.14,.15,true);
- else fit(cr,x+10,y+h/2+9,w-20,21,label,state<0?.59:.92,state<0?.66:.97,state<0?.70:.98,true);
+ if(state==1)fit(cr,x+8,y+h/2+std::max(24.,textSize)*.42,w-16,std::max(24.,textSize),label,.045,.14,.15,true);
+ else fit(cr,x+10,y+h/2+textSize*.43,w-20,textSize,label,state<0?.59:.92,state<0?.66:.97,state<0?.70:.98,true);
 }
 // Button with a smaller explanatory sub-label under the main label.
 inline void actionSub(cairo_t* cr,std::vector<Button>& buttons,int id,double x,double y,double w,double h,
@@ -123,7 +162,7 @@ inline void modal(cairo_t* cr,std::vector<Button>& buttons,const Progress& p,boo
                   const std::string& pose,const std::string& target,
                   const std::string& leftStatus,const std::string& rightStatus,
                   const std::string& note,int cancel){
- cairo_set_source_rgba(cr,.01,.035,.06,.81);cairo_paint(cr);buttons.clear();
+ cairo_set_source_rgba(cr,.01,.035,.06,.81);cairo_paint(cr);buttons.clear();textRects().clear();
  box(cr,108,180,984,700,28,.09,.14,.192);
  fit(cr,168,252,864,20,target,.43,.91,.78,true);
  wrap(cr,268,326,664,30,44,pose,.93,.97,.99,3);
@@ -158,7 +197,7 @@ inline void meters(cairo_t* cr,bool zh,const live_meter::Samples& live,double y0
    for(int row=0;row<2;++row){int value=row?out:raw;double h=row?12:7;double top=y+(row?14:0);
     box(cr,x+132,top,300,h,3,.16,.22,.28);
     if(value>0){double w=300*std::min(1000,value)/1000.;box(cr,x+132,top,w,h,std::min(3.,w/2),row?.32:.27,row?.90:.65,row?.74:.99);}}
-   fit(cr,x+448,y+22,92,21,out<0?"—":std::to_string((out+5)/10)+"%",.43,.92,.79,true);
+   fit(cr,x+448,y+25,92,26,out<0?"—":std::to_string((out+5)/10)+"%",.43,.92,.79,true);
   }
  }
 }
@@ -179,9 +218,9 @@ inline void handShape(cairo_t* cr,double cx,double cy,double scale,double fan,do
 inline void spreadDiagram(cairo_t* cr,bool zh,double x,double y,double w){
  const double fans[3]={1.,6.,13.};
  const char* labels[3]={zh?cj("窄","狭い"):"Narrow",zh?cj("中立","中立"):"Neutral",zh?cj("宽","広い"):"Wide"};
- const char* subs[3]={zh?cj("扳机侧更强","トリガー側が強い"):"Trigger stronger",
-                      zh?cj("差不多 / 未接触","同じくらい・\n触れていない"):"Even / not touching",
-                      zh?cj("肩键侧更强","バンパー側が強い"):"Bumper stronger"};
+ const char* subs[3]={zh?cj("扳机值更强","トリガーの値が強い"):"Trigger value stronger",
+                      zh?cj("差不多","同じくらい"):"About even",
+                      zh?cj("肩键值更强","バンパーの値が強い"):"Bumper value stronger"};
  for(int i=0;i<3;++i){
   double cx=x+w*(i+.5)/3.;
   handShape(cr,cx,y+58,1.15,fans[i],i==2?.35:.75,i==2?.90:.82,i==2?.75:.88);
@@ -192,8 +231,8 @@ inline void spreadDiagram(cairo_t* cr,bool zh,double x,double y,double w){
  fit(cr,x+2*w/3.-18,y+66,36,20,"<->",.55,.65,.72,true);
 }
 // Layout constants shared by drawing, hit testing and partial uploads.
-constexpr double detailCardY=288,detailCardH=802,detailBarW=300;
-inline double detailBarX(int side){return 24+588*side+150;}
+// One hand at a time: the selected hand uses the full panel width.
+constexpr double detailCardY=308,detailCardH=844,detailBarX=190,detailBarW=700;
 constexpr double quickMetersY=184;
-constexpr double separationMetersY=618;
+constexpr double separationMetersY=656;
 }

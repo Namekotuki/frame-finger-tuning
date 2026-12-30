@@ -556,7 +556,7 @@ def unregister():
 
 PROJECT = 'WhitefoxQAQ/frame-finger-tuning'
 CALIBRATION = ('preferences.txt','language.txt','dynamic-baselines.txt','thumb-space.txt',
-               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt','spread-deadzone.txt','spread-mode.txt',
+               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt','spread-deadzone.txt','spread-mode.txt','spread-enabled.txt','calibration-state.txt','ring-pinky-mapping.txt',
                'bumper-calibration.txt')
 RECEIPT = 'calibration-owner.json'
 
@@ -606,6 +606,12 @@ def settings_plan():
         keep.remove('spread-mode.txt')
     if 'spread-deadzone.txt' in keep and (STATE/'spread-deadzone.txt').read_bytes().strip() not in (b'0', b'1'):
         keep.remove('spread-deadzone.txt')
+    if 'spread-enabled.txt' in keep and (STATE/'spread-enabled.txt').read_bytes().strip() not in (b'0', b'1'):
+        keep.remove('spread-enabled.txt')
+    if 'calibration-state.txt' in keep:
+        raw=(STATE/'calibration-state.txt').read_bytes().strip()
+        if not re.fullmatch(rb'[0-9]{1,2}',raw) or int(raw)>15:
+            keep.remove('calibration-state.txt')
     for key,limit in (('smoothing.txt',200),('spread.txt',100)):
         if key not in keep:continue
         raw=(STATE/key).read_bytes().strip()
@@ -613,6 +619,11 @@ def settings_plan():
             keep.remove(key)
     if 'curl-mode.txt' in keep and not valid_mode((STATE/'curl-mode.txt').read_bytes()):
         keep.remove('curl-mode.txt')
+    if 'ring-pinky-mapping.txt' in keep:
+        raw=(STATE/'ring-pinky-mapping.txt').read_bytes().strip()
+        match=re.fullmatch(rb'FRAME_RING_PINKY_MAPPING_1 ([01]) ([01]) ([01])',raw)
+        if not match or (match.group(3)==b'1')!=(match.group(1)==b'1' or match.group(2)==b'1'):
+            keep.remove('ring-pinky-mapping.txt')
     if 'reference.bin' in keep and not valid_reference(STATE/'reference.bin'):
         keep.remove('reference.bin')
     # Keep uncertain or broken user data out of the active settings directory.

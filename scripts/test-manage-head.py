@@ -279,7 +279,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'FRAME_BUMPER_1 1 0 230 810 0 1 200 980' if n=='bumper-calibration.txt' else '2' if n=='spread-mode.txt' else '1' if n=='spread-deadzone.txt' else 'saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'FRAME_BUMPER_1 1 0 230 810 0 1 200 980' if n=='bumper-calibration.txt' else '2' if n=='spread-mode.txt' else '0' if n=='spread-enabled.txt' else '15' if n=='calibration-state.txt' else '1' if n=='spread-deadzone.txt' else 'FRAME_RING_PINKY_MAPPING_1 0 1 1' if n=='ring-pinky-mapping.txt' else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.
