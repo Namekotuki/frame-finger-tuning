@@ -13,8 +13,8 @@ inline constexpr int limit(bool spread){return spread?100:maximum;}
 // right column = smoothing). Drawing, hit testing and value conversion
 // all share these so they cannot drift apart.
 struct Track{double left,right,y;int limit;};
-constexpr Track spreadTrack{120,420,668,100};
-constexpr Track smoothingTrack{720,1010,318,200};
+constexpr Track spreadTrack{120,420,688,100};
+constexpr Track smoothingTrack{720,1010,356,200};
 inline int nextMode(int n){return n==0?2:n==2?1:0;}
 inline int percent(double x,const Track& track){
     return int(std::lround(std::clamp((x-track.left)/(track.right-track.left),0.,1.)*track.limit));

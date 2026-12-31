@@ -286,6 +286,31 @@ def valid_profile(data):
         return next(fields,None) is None
     except (StopIteration,ValueError):return False
 
+def valid_bumper(data):
+    # Match live-meters.hpp / pad_settings: FRAME_BUMPER_1 stores one
+    # shared low per side, FRAME_BUMPER_2 stores the manual and
+    # learned deadzones apart (enabled dynamic manual learned high).
+    # Only the effective low (learned when dynamic, else manual) must
+    # leave room below high; the inactive value just has to be in range.
+    try:
+        tokens=data.decode('ascii').split()
+        fields=iter(tokens)
+        tag=next(fields)
+        if tag not in ('FRAME_BUMPER_1','FRAME_BUMPER_2'):return False
+        for _side in range(2):
+            enabled=int(next(fields));dynamic=int(next(fields))
+            if enabled not in (0,1) or dynamic not in (0,1):return False
+            if tag=='FRAME_BUMPER_2':
+                manual=int(next(fields));learned=int(next(fields))
+                if not (0<=manual<=900 and 0<=learned<=900):return False
+                low=learned if dynamic else manual
+            else:
+                low=int(next(fields))
+            high=int(next(fields))
+            if not (0<=low<=900 and 250<=high<=1000 and high>=low+50):return False
+        return next(fields,None) is None
+    except (StopIteration,ValueError,UnicodeDecodeError):return False
+
 def valid_mode(raw):
     value=raw.strip()
     return bool(re.fullmatch(rb'(?:0|[1-9][0-9]?)',value) and int(value)<=30 and int(value)&3!=3)
@@ -602,6 +627,9 @@ def settings_plan():
     if 'preferences.txt' in keep and not valid_profile((STATE/'preferences.txt').read_bytes()):
         keep.remove('preferences.txt')
         trace('profile-reset')
+    if 'bumper-calibration.txt' in keep and not valid_bumper((STATE/'bumper-calibration.txt').read_bytes()):
+        keep.remove('bumper-calibration.txt')
+        trace('bumper-reset')
     if 'spread-mode.txt' in keep and (STATE/'spread-mode.txt').read_bytes().strip() not in (b'0',b'1',b'2'):
         keep.remove('spread-mode.txt')
     if 'spread-deadzone.txt' in keep and (STATE/'spread-deadzone.txt').read_bytes().strip() not in (b'0', b'1'):

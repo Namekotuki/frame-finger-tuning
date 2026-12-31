@@ -8,6 +8,8 @@
 #include <cstring>
 #include <vector>
 #include "../correction/live-meters.hpp"
+#include <algorithm>
+#include <cmath>
 
 class PanelTexture {
     EGLDisplay display_=EGL_NO_DISPLAY;
@@ -53,7 +55,10 @@ public:
     // Partial uploads repaint only the live-meter areas; the rest of the
     // surface (buttons, labels) is unchanged since the last full frame.
     // Page: 0 quick, 1 detail, 2 separation, 3 general (no live meters).
-    bool update(cairo_surface_t* frame,bool metersOnly=false,int page=0){
+    // Meter rects are unscrolled content coordinates; they are shifted
+    // by the current scroll offset and clipped to the page viewport so
+    // a partial frame never paints over the fixed header or toast.
+    bool update(cairo_surface_t* frame,bool metersOnly=false,int page=0,double scrollY=0){
         cairo_surface_flush(frame);
         const auto* source=cairo_image_surface_get_data(frame);
         const auto stride=cairo_image_surface_get_stride(frame);
@@ -64,9 +69,19 @@ public:
             glTexSubImage2D(GL_TEXTURE_2D,0,x,height_-y-h,w,h,GL_BGRA,GL_UNSIGNED_BYTE,pixels_.data());
         };
         if(metersOnly&&width_==1200&&height_==1170){
-            if(page==0)upload(24,184,1152,340);           // quick meter cards
-            else if(page==2)upload(24,648,1152,104);      // separation meters
-            else if(page==1)upload(24,308,1152,844);      // detail: one-hand card
+            // Viewport per page (guide::scrollViews, duplicated here to
+            // keep this header free of the drawing helpers).
+            static constexpr double viewY[4]={176,356,332,140};
+            static constexpr double viewH[4]={816,732,756,948};
+            auto uploadContent=[&](double x,double y,double w,double h){
+                double top=y-scrollY,bottom=top+h;
+                top=std::max(top,viewY[page]);bottom=std::min(bottom,viewY[page]+viewH[page]);
+                if(bottom>top)upload(int(x),int(std::floor(top)),int(w),
+                                     int(std::ceil(bottom)-std::floor(top)));
+            };
+            if(page==0)uploadContent(24,184,1152,392);    // quick meter cards
+            else if(page==2)uploadContent(24,668,1152,104); // separation meters
+            else if(page==1)uploadContent(24,356,1152,1120); // detail cards
             // General tab has no live meters: nothing to upload.
         }else upload(0,0,width_,height_);
         glFlush();

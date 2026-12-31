@@ -17,7 +17,20 @@
 namespace live_meter {
 using Clock=std::chrono::steady_clock;
 inline uint64_t stamp(){return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();}
-struct Window{int enabled=1,low=0,high=1000,dynamic=0;bool valid()const{return (enabled==0||enabled==1)&&low>=0&&low<=900&&high>=250&&high<=1000&&high>=low+50;}};
+// low is always the effective deadzone. The bumper additionally keeps
+// its manual and learned deadzones apart (manualLow/learnedLow, -1 =
+// unset) so switching 手動/学習値 never overwrites the other value;
+// FRAME_BUMPER_2 stores both, FRAME_BUMPER_1 (one shared low) is read
+// as manual == learned == low. Thumb windows leave both unset.
+struct Window{int enabled=1,low=0,high=1000,dynamic=0,manualLow=-1,learnedLow=-1;
+ bool valid()const{return (enabled==0||enabled==1)&&(dynamic==0||dynamic==1)&&
+  low>=0&&low<=900&&high>=250&&high<=1000&&high>=low+50&&
+  manualLow>=-1&&manualLow<=900&&learnedLow>=-1&&learnedLow<=900;}};
+inline int effectiveLow(const Window& w){
+ const int stored=w.dynamic?w.learnedLow:w.manualLow;
+ return stored>=0?stored:w.low;
+}
+inline void syncLow(Window& w){w.low=effectiveLow(w);}
 using Config=std::array<Window,2>;
 inline constexpr std::array<int,3> origin{{-16,-2,25}};
 struct Zones{int enabled=1;std::array<int,3> centre=origin;};
@@ -45,33 +58,56 @@ inline bool saveZones(const std::string& file,const ZoneConfig& cfg){
 inline Config read(const std::string& path,bool bumper=false){
  std::ifstream f(path);std::string tag;Config c{};
  Config defaults{};
- if(bumper)for(auto& w:defaults)w.low=200;
- if(!(f>>tag)||tag!=(bumper?"FRAME_BUMPER_1":"FRAME_THUMB_1"))return defaults;
+ if(bumper)for(auto& w:defaults){w.low=200;w.manualLow=200;w.learnedLow=200;}
+ if(!(f>>tag))return defaults;
+ const bool bumperV2=bumper&&tag=="FRAME_BUMPER_2";
+ if(tag!=(bumper?"FRAME_BUMPER_1":"FRAME_THUMB_1")&&!bumperV2)return defaults;
  for(auto& w:c){
   if(!(f>>w.enabled))return defaults;
   if(bumper&&(!(f>>w.dynamic)||w.dynamic<0||w.dynamic>1))return defaults;
-  if(!(f>>w.low>>w.high)||!w.valid())return defaults;
+  if(bumperV2){
+   if(!(f>>w.manualLow>>w.learnedLow>>w.high))return defaults;
+   syncLow(w);
+  }else{
+   if(!(f>>w.low>>w.high))return defaults;
+   if(bumper)w.manualLow=w.learnedLow=w.low;
+  }
+  if(!w.valid())return defaults;
  }
  if(f>>tag)return defaults;
  return c;
 }
 inline bool save(const std::string& path,const Config& c,bool bumper=false){
- if(!c[0].valid()||!c[1].valid())return false;
+ for(auto w:c){syncLow(w);if(!w.valid())return false;}
  auto tmp=path+".tmp-XXXXXX";int fd=mkstemp(tmp.data());if(fd<0)return false;
- std::ostringstream s;s<<(bumper?"FRAME_BUMPER_1":"FRAME_THUMB_1");
- for(auto w:c){s<<" "<<w.enabled;if(bumper)s<<" "<<w.dynamic;s<<" "<<w.low<<" "<<w.high;}
+ std::ostringstream s;s<<(bumper?"FRAME_BUMPER_2":"FRAME_THUMB_1");
+ for(auto w:c){
+  s<<" "<<w.enabled;
+  if(bumper)s<<" "<<w.dynamic<<" "<<(w.manualLow>=0?w.manualLow:w.low)
+             <<" "<<(w.learnedLow>=0?w.learnedLow:w.low);
+  else s<<" "<<w.low;
+  s<<" "<<w.high;
+ }
  auto body=s.str()+"\n";bool ok=write(fd,body.data(),body.size())==static_cast<ssize_t>(body.size());
  if(close(fd)!=0)ok=false;
  if(ok&&!std::rename(tmp.c_str(),path.c_str()))return true;
  unlink(tmp.c_str());return false;
 }
-inline bool learn(Window& w,std::vector<int> v,bool full){
+// Recording the open position writes only the learned deadzone (the
+// manual value is kept); recording the bent position writes the max.
+// Thumb windows have no manual/learned split, so both follow low.
+inline bool learn(Window& w,std::vector<int> v,bool full,bool bumper=false){
  if(v.size()<8)return false;
  std::sort(v.begin(),v.end());
  int n=v[v.size()/2];
  if(n<0||n>1000||v[v.size()*4/5]-v[v.size()/5]>150)return false;
  Window fresh=w;fresh.enabled=1;
- if(full)fresh.high=n;else fresh.low=n==0?10:n+20;
+ if(full)fresh.high=n;
+ else{
+  fresh.learnedLow=n==0?10:n+20;
+  if(!bumper)fresh.manualLow=fresh.learnedLow;
+ }
+ syncLow(fresh);
  if(!fresh.valid())return false;
  w=fresh;return true;
 }

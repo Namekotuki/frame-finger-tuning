@@ -265,22 +265,48 @@ struct History {
 static CACHE: [Mutex<Option<History>>; 2] = [const { Mutex::new(None) }; 2];
 fn pad_settings(txt: &str, bumper: bool) -> Option<[(f32, f32); 2]> {
     let mut it = txt.split_whitespace();
-    if it.next()?
+    let tag = it.next()?;
+    // FRAME_BUMPER_2 keeps the manual and learned deadzones apart:
+    // enabled dynamic manualLow learnedLow high per side. The
+    // effective low is the learned value in dynamic mode, else the
+    // manual value. FRAME_BUMPER_1 (one shared low) stays readable.
+    let bumper_v2 = bumper && tag == "FRAME_BUMPER_2";
+    if tag
         != if bumper {
             "FRAME_BUMPER_1"
         } else {
             "FRAME_THUMB_1"
         }
+        && !bumper_v2
     {
         return None;
     }
     let mut pair = [(0., 1.); 2];
     for v in &mut pair {
         let enabled = it.next()?.parse::<u32>().ok()?;
-        if bumper && it.next()?.parse::<u32>().ok()? > 1 {
-            return None;
-        }
-        let low = it.next()?.parse::<u32>().ok()?;
+        let dynamic = if bumper {
+            let d = it.next()?.parse::<u32>().ok()?;
+            if d > 1 {
+                return None;
+            }
+            d == 1
+        } else {
+            false
+        };
+        let low = if bumper_v2 {
+            let manual = it.next()?.parse::<u32>().ok()?;
+            let learned = it.next()?.parse::<u32>().ok()?;
+            if manual > 900 || learned > 900 {
+                return None;
+            }
+            if dynamic {
+                learned
+            } else {
+                manual
+            }
+        } else {
+            it.next()?.parse::<u32>().ok()?
+        };
         let high = it.next()?.parse::<u32>().ok()?;
         if enabled > 1 || low > 900 || !(250..=1000).contains(&high) || high < low + 50 {
             return None;
@@ -390,6 +416,24 @@ mod calibration_tests {
             pad_settings("FRAME_BUMPER_1 1 0 900 905 1 1 100 900", true),
             None
         );
+        // V2: manual and learned deadzones are stored apart; the
+        // effective low follows the dynamic flag per side.
+        assert_eq!(
+            pad_settings("FRAME_BUMPER_2 1 1 240 170 860 1 0 240 170 860", true),
+            Some([(0.17, 0.86), (0.24, 0.86)])
+        );
+        assert_eq!(
+            pad_settings("FRAME_BUMPER_2 1 1 240 170 860 0 0 200 200 1000", true),
+            Some([(0.17, 0.86), (0., 1.)])
+        );
+        for bad in [
+            "FRAME_BUMPER_2 1 2 240 170 860 1 0 240 170 860",
+            "FRAME_BUMPER_2 1 1 240 901 860 1 0 240 170 860",
+            "FRAME_BUMPER_2 1 1 240 170 860 1 0 240 170",
+            "FRAME_BUMPER_2 1 1 240 170 860 1 0 240 170 860 junk",
+        ] {
+            assert!(pad_settings(bad, true).is_none(), "{bad}");
+        }
         assert_eq!(
             thumb_settings("FRAME_THUMB_1 1 100 800 0 250 900"),
             Some([(0.1, 0.8), (0., 1.)])

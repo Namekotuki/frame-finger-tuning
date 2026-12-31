@@ -75,6 +75,28 @@ int main(){
     assert(live_meter::read(path)[0].low==0);
     assert(live_meter::learn(restored[0],{50,50,51,52,52,52,52,53},false));
     assert(restored[0].low==72&&restored[0].high==610&&restored[1].low==360);
+    // Bumper manual/learned deadzones are stored apart (FRAME_BUMPER_2):
+    // toggling selects the effective value, editing/recording one side
+    // never overwrites the other. V1 files read as manual == learned.
+    {std::ofstream(path)<<"FRAME_BUMPER_1 1 1 230 810 0 0 200 980\n";}
+    auto legacy=live_meter::read(path,true);
+    assert(legacy[0].manualLow==230&&legacy[0].learnedLow==230&&legacy[0].low==230);
+    legacy[0].manualLow=300;legacy[0].dynamic=0;live_meter::syncLow(legacy[0]);
+    assert(legacy[0].low==300&&legacy[0].learnedLow==230);
+    assert(live_meter::save(path,legacy,true));
+    {std::ifstream in(path);std::string tag;in>>tag;assert(tag=="FRAME_BUMPER_2");}
+    auto split=live_meter::read(path,true);
+    assert(split[0].manualLow==300&&split[0].learnedLow==230&&split[0].low==300);
+    split[0].dynamic=1;live_meter::syncLow(split[0]);
+    assert(split[0].low==230&&split[0].manualLow==300); // back to learned, not 0/manual
+    // Recording the open position writes only the learned value.
+    assert(live_meter::learn(split[0],{150,150,151,152,152,152,152,153},false,true));
+    assert(split[0].learnedLow==172&&split[0].low==172&&split[0].manualLow==300);
+    split[0].dynamic=0;live_meter::syncLow(split[0]);
+    assert(split[0].low==300&&split[0].learnedLow==172);
+    // Corrupt v2 falls back to defaults instead of half-applying.
+    {std::ofstream(path)<<"FRAME_BUMPER_2 1 1 300 901 810 0 0 200 200 980\n";}
+    assert(live_meter::read(path,true)[0].low==200);
     assert(unlink(path.c_str())==0);
     assert(unlink((std::string(tmp)+"/frame-finger-meters-v6").c_str())==0);
     assert(rmdir(tmp)==0);

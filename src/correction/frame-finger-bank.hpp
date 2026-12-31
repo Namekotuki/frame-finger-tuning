@@ -83,8 +83,18 @@ private:
   record.settingsRevision=current.revision;
   record.zone.reset();
   const auto& saved=current.baselines[row];
-  if(saved&&saved->serial==record.binding.device.serial)
-   record.zone.setLearnedBaseline(saved->value,settingsFor(current.profile,row));
+  if(saved&&saved->serial==record.binding.device.serial){
+   // The learned baseline is stored separately from the manual
+   // threshold and must survive a 手動/学習値 toggle: load it even
+   // while the finger is in manual mode (setLearnedBaseline itself
+   // requires dynamic settings), so switching back to learned shows
+   // the recorded value immediately instead of 0 until the finger
+   // happens to move again.
+   auto settings=settingsFor(current.profile,row);
+   settings.enabled=true;
+   settings.mode=frame_correction::DeadzoneMode::Dynamic;
+   record.zone.setLearnedBaseline(saved->value,settings);
+  }
  }
 public:
  void restoreBaselines(Baselines values){savedBaselines=std::move(values);}
@@ -208,6 +218,16 @@ public:
     }
    }
   }
+  // A profile revision change (e.g. 手動/学習値 toggle) must reload
+  // each zone from the saved baseline even if that finger's channel
+  // is stationary and emits no events; otherwise status() keeps
+  // reporting the stale cutoff (0) until the finger moves. Records
+  // whose lock is busy retry on the next renew (revision unchanged).
+  if(set)for(unsigned row=0;row<8;++row){
+   auto r=(*set)[row];if(!r)continue;
+   std::unique_lock<std::mutex> lock(r->samples,std::try_to_lock);
+   if(lock.owns_lock())loadZone(*r,*next,row);
+  }
 #ifdef FRAME_CURL
   // Publish the calibrated range separately from the raw signal. This also
   // updates a stationary finger when a profile or learned baseline changes.
@@ -258,10 +278,14 @@ public:
     out.raw[i]=r->rawInput.load(std::memory_order_relaxed);
    }
    std::unique_lock<std::mutex> lock(r->samples,std::try_to_lock);
-   if(lock.owns_lock()&&c&&r->settingsRevision==c->revision){
+   if(lock.owns_lock()&&c){
+    loadZone(*r,*c,i);
     if(r->zone.ready())out.learned|=1u<<i;
     const auto settings=settingsFor(c->profile,i);
-    if(out.on&&r->zone.maps(settings))
+    // Display state only: report the deadzone the panel should show
+    // (learned cutoff or manual threshold) even while correction is
+    // off, so toggling mode never displays 0 for a recorded value.
+    if(r->zone.maps(settings))
      out.cutoff[i]=static_cast<int>(std::lround(r->zone.threshold(settings)*1000));
    }
   }return out;

@@ -279,7 +279,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'FRAME_BUMPER_1 1 0 230 810 0 1 200 980' if n=='bumper-calibration.txt' else '2' if n=='spread-mode.txt' else '0' if n=='spread-enabled.txt' else '15' if n=='calibration-state.txt' else '1' if n=='spread-deadzone.txt' else 'FRAME_RING_PINKY_MAPPING_1 0 1 1' if n=='ring-pinky-mapping.txt' else 'saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'FRAME_BUMPER_2 1 0 230 170 810 0 1 200 200 980' if n=='bumper-calibration.txt' else '2' if n=='spread-mode.txt' else '0' if n=='spread-enabled.txt' else '15' if n=='calibration-state.txt' else '1' if n=='spread-deadzone.txt' else 'FRAME_RING_PINKY_MAPPING_1 0 1 1' if n=='ring-pinky-mapping.txt' else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.
@@ -290,6 +290,21 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(m.calibration_hashes(),expected)
         self.run_action('install')
         self.assertEqual(m.calibration_hashes(),expected)
+    def test_bumper_format_validation(self):
+        # V1 (shared low) and V2 (manual/learned apart) both carry over.
+        self.assertTrue(m.valid_bumper(b'FRAME_BUMPER_1 1 0 230 810 0 1 200 980'))
+        self.assertTrue(m.valid_bumper(b'FRAME_BUMPER_2 1 1 240 170 860 1 0 240 170 860'))
+        # Inactive value may sit above high-50; only the effective low
+        # is constrained.
+        self.assertTrue(m.valid_bumper(b'FRAME_BUMPER_2 1 1 880 170 860 1 0 240 170 860'))
+        for bad in (b'',b'FRAME_BUMPER_3 1 0 230 810 0 1 200 980',
+                    b'FRAME_BUMPER_2 1 2 240 170 860 1 0 240 170 860',
+                    b'FRAME_BUMPER_2 1 1 240 901 860 1 0 240 170 860',
+                    b'FRAME_BUMPER_2 1 1 240 820 860 1 0 240 170 860',
+                    b'FRAME_BUMPER_2 1 1 240 170 860 1 0 240 170',
+                    b'FRAME_BUMPER_2 1 1 240 170 860 1 0 240 170 860 junk',
+                    b'FRAME_BUMPER_1 1 0 230 810 0 1 200'):
+            self.assertFalse(m.valid_bumper(bad),bad)
     def test_changed_after_uninstall_expires_receipt(self):
         self.run_action('install')
         (m.STATE/'preferences.txt').write_text(PROFILE)

@@ -401,6 +401,13 @@ fn style(ctx: &e::Context) {
                 .get_mut(&e::FontFamily::Proportional)
                 .unwrap()
                 .insert(0, "cn".into());
+            // Activity log is monospace; without this fallback Japanese
+            // (and Chinese) log text renders as tofu. Append so Latin
+            // text keeps the default monospace face.
+            f.families
+                .get_mut(&e::FontFamily::Monospace)
+                .unwrap()
+                .push("cn".into());
             break;
         }
     }
@@ -1065,7 +1072,7 @@ fn install_label(driver: bool, state: pc_manage::State, version: Option<&str>) -
     {
         "一键升级"
     } else {
-        "一键安装"
+        "一并安装驱动（Steam Frame／PC）"
     }
 }
 
@@ -1104,13 +1111,27 @@ impl Reconnect {
         });
     }
     fn retry(&mut self, error: &str) -> bool {
-        if error != headset::CONNECT || self.attempts >= 3 {
+        // Bounded auto-retry for transient failures (unreachable, driver
+        // check). A rejected password or fingerprint must not loop.
+        if matches!(error, headset::AUTH | headset::TRUST | headset::CANCELLED)
+            || self.attempts >= 3
+        {
             return false;
         }
         self.rx = None;
         self.next = Instant::now() + Duration::from_secs(if self.attempts == 1 { 10 } else { 30 });
         true
     }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum ConnState {
+    Unknown,
+    Checking,
+    Connected,
+    Offline,
+    Auth,
+    Trust,
+    DriverFail,
 }
 struct Desk {
     update_check: Option<Receiver<Result<Option<String>, ()>>>,
@@ -1151,6 +1172,13 @@ struct Desk {
     // Saved-login failure (AUTH / fingerprint mismatch) awaiting recovery:
     // entering a new password or deleting the saved credential.
     login_error: Option<&'static str>,
+    // Connected (or login attempted) but the driver version query failed.
+    driver_check_failed: bool,
+    // One explicit retry with the saved password, bypassing the
+    // saved-login-failure guard in start_inner exactly once.
+    allow_saved_retry: bool,
+    // After deleting the saved credential, go to password re-entry.
+    reenter_after_forget: bool,
     // Fingerprint verified by probe/login for one address this session.
     verified: Option<(Ipv4Addr, String)>,
     password_hint: bool,
@@ -1169,8 +1197,8 @@ fn operation(a: &str) -> &'static str {
         "enable" => "一键启用",
         "disable" => "一键禁用",
         "uninstall" => "一键卸载",
-        "frame_install" => "安装或更新头显驱动",
-        "frame_remove" => "卸载头显驱动",
+        "frame_install" => "安装或更新头显驱动／软件",
+        "frame_remove" => "卸载头显驱动／软件",
         "pc_install" => "安装或更新电脑驱动",
         "pc_remove" => "卸载电脑驱动",
         "forget" => "忘记凭据",
@@ -1212,6 +1240,10 @@ impl Desk {
     }
     fn reconnect_tick(&mut self) {
         use headset::Event;
+        if self.preview.is_some() {
+            // Preview states are static; never touch the network.
+            return;
+        }
         let Some(mut job) = self.reconnect.take() else {
             return;
         };
@@ -1250,6 +1282,7 @@ impl Desk {
                 Ok(Event::Done(Ok(s))) => {
                     self.login_error = None;
                     self.connect_error = false;
+                    self.driver_check_failed = false;
                     self.checked = true;
                     self.record(s);
                     return;
@@ -1271,6 +1304,10 @@ impl Desk {
                         self.headset_version = None;
                         self.frame_runtime = None;
                         self.checked = false;
+                    } else if e == headset::CONNECT {
+                        self.connect_error = true;
+                    } else if e != headset::CANCELLED {
+                        self.driver_check_failed = true;
                     }
                     self.record(e);
                     if !job.retry(e) {
@@ -1341,19 +1378,12 @@ impl Desk {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Vec::new(),
         };
-        if self.address.trim().is_empty()
-            && self.busy.is_none()
-            && self.page == 0
-            && hits.len() == 1
-        {
-            if let Some(ip) = discovery::single(&hits) {
-                self.address = ip.to_string();
-            }
-        }
-        if self.address.is_empty() && self.busy.is_none() && self.page == 0 && self.monitor.paired {
-            if let Some((ip, _)) = hits.iter().find(|(_, s)| *s == discovery::Source::Paired) {
-                self.address = ip.to_string();
-            }
+        // A single detected candidate overwrites the input field, even
+        // over a typed or previously paired address. With several
+        // candidates the list stays and choosing one overwrites.
+        if self.busy.is_none() && hits.len() == 1 {
+            self.address = hits[0].0.to_string();
+            self.identity_changed();
         }
         self.record(if hits.is_empty() {
             "未发现头显，可手动输入 IP。"
@@ -1401,6 +1431,9 @@ impl Desk {
         self.setup_error = None;
         self.setup_message = None;
         self.login_error = None;
+        self.driver_check_failed = false;
+        self.allow_saved_retry = false;
+        self.reenter_after_forget = false;
         self.verified = None;
         self.stored = self.preview.is_none()
             && ip.is_some_and(|v| credentials::exists(&credentials::target(headset::USER, v)));
@@ -1465,10 +1498,13 @@ impl Desk {
             self.note(headset::INVALID, AMBER);
             return;
         };
+        let allow_saved_retry = std::mem::take(&mut self.allow_saved_retry);
         if self.login_error.is_some()
             && self.stored
             && self.password.is_empty()
             && action != "forget"
+            && !allow_saved_retry
+            && !self.monitor.paired
         {
             // The saved login already failed; retrying it would loop.
             // Go to the password page, where a new password can replace it
@@ -1504,9 +1540,19 @@ impl Desk {
                 self.verified = None;
                 self.password_hint = false;
                 self.password = credentials::Secret::default();
+                if std::mem::take(&mut self.reenter_after_forget) {
+                    // Recovery flow: delete, then immediately re-enter.
+                    if self.pending.is_none() {
+                        self.pending = Some("query");
+                    }
+                    self.password_stage = true;
+                    self.connect_error = false;
+                    self.save = true;
+                }
                 self.record("已忘记此地址的凭据。");
                 self.note("已忘记此地址的凭据。", GREEN);
             } else {
+                self.reenter_after_forget = false;
                 self.record("无法访问 Windows 凭据管理器。");
                 self.note("无法访问 Windows 凭据管理器。", RED);
             }
@@ -1636,6 +1682,7 @@ impl Desk {
                         self.password_stage = done_action == Some("probe");
                         if headset_action {
                             self.connect_error = false;
+                            self.driver_check_failed = false;
                             if done_action != Some("probe") {
                                 self.login_error = None;
                             }
@@ -1666,6 +1713,17 @@ impl Desk {
                             if matches!(done_action, Some("query" | "install")) {
                                 self.checked = false;
                             }
+                            if done_action == Some("query")
+                                && !matches!(
+                                    error,
+                                    headset::CONNECT
+                                        | headset::AUTH
+                                        | headset::TRUST
+                                        | headset::CANCELLED
+                                )
+                            {
+                                self.driver_check_failed = true;
+                            }
                             if matches!(
                                 error,
                                 headset::CONNECT | headset::AUTH | headset::TRUST
@@ -1691,7 +1749,16 @@ impl Desk {
                                     // Let a typed password replace the saved one.
                                     self.save = true;
                                 }
-                                if error == headset::AUTH || self.stored {
+                                if self.monitor.paired && self.stored {
+                                    // Already paired: stay on Home; the
+                                    // connection banner offers retry with
+                                    // the same password or delete-and-
+                                    // re-enter. No separate error screen.
+                                    if done_action != Some("probe") {
+                                        self.pending = done_action;
+                                    }
+                                    self.password_stage = false;
+                                } else if error == headset::AUTH || self.stored {
                                     // Recovery page: new password, or delete
                                     // the saved credential and its pin.
                                     if done_action != Some("probe") {
@@ -1708,6 +1775,23 @@ impl Desk {
                                 self.pending = None;
                                 self.password_stage = false;
                             }
+                        }
+                    }
+                    if result.is_err()
+                        && done_action == Some("query")
+                        && self.monitor.paired
+                        && self.stored
+                        && self.save
+                        && self.login_error.is_none()
+                        && self.identity.is_some()
+                    {
+                        // Manual retry failed while paired: keep Home and
+                        // auto-retry in the background (banner says so).
+                        if let Some(ip) = self.identity {
+                            let mut job = Reconnect::new(ip);
+                            job.attempts = 1;
+                            job.next = Instant::now() + Duration::from_secs(10);
+                            self.reconnect = Some(job);
                         }
                     }
                     self.next = Instant::now();
@@ -1789,9 +1873,9 @@ impl Desk {
                 label(
                     ui,
                     if pin_blocked {
-                        "主机 fingerprint 与保存的记录不一致。请先删除保存的凭据，再重新连接并确认新的 fingerprint。"
+                        "主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。"
                     } else {
-                        "保存的密码可能已失效，请输入新密码，或删除保存的凭据。"
+                        "保存的密码无法登录。可以用相同密码重试，或删除凭据并重新输入。"
                     },
                     13.,
                     MUTED,
@@ -1834,7 +1918,7 @@ impl Desk {
             label(ui, "不保存时下次需重新输入。", 13., MUTED);
             ui.horizontal(|ui| {
                 let width = ui.available_width();
-                let (main_w, side_w) = if self.stored {
+                let (main_w, side_w) = if self.stored && self.login_error.is_none() {
                     ((width - 2. * GAP) / 2., (width - 2. * GAP) / 4.)
                 } else {
                     ((width - GAP) * 2. / 3., (width - GAP) / 3.)
@@ -1862,10 +1946,18 @@ impl Desk {
                         self.login_error = None;
                     }
                 }
-                if self.stored && button_danger(ui, "忘记凭据", side_w) {
+                if self.stored
+                    && self.login_error.is_none()
+                    && button_danger(ui, "忘记凭据", side_w)
+                {
                     self.start("forget");
                 }
             });
+            if let Some(error) = self.login_error.filter(|_| self.stored) {
+                if let Some(a) = self.recovery_buttons(ui, error) {
+                    self.start(a);
+                }
+            }
         });
     }
     fn setup_card(&mut self, ui: &mut e::Ui) {
@@ -1887,7 +1979,7 @@ impl Desk {
                     "1. 连接并验证主机 fingerprint",
                     "2. 检查安装和串流状态",
                     "3. 确认重启",
-                    "4. 安装头显驱动并重启验证 SteamVR",
+                    "4. 安装头显驱动／软件并重启验证 SteamVR",
                     "5. 安装 PC 驱动并配对",
                     "6. 注册后台同步",
                 ].iter().enumerate() {
@@ -2037,13 +2129,26 @@ impl Desk {
             });
         }
     }
-    fn status_card(&self, ui: &mut e::Ui, m: &Monitor) {
+    fn status_card(&mut self, ui: &mut e::Ui, m: &Monitor) -> Option<&'static str> {
+        let mut action = None;
         let (title, hint, accent) = m.prompt();
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width() - 150.);
-                    label(ui, title, 30., accent);
+                    ui.horizontal(|ui| {
+                        label(ui, title, 30., accent);
+                        // Pause sits beside the both-hands-synced title,
+                        // only once sync is actually running. Resume
+                        // stays in the summary even while offline.
+                        if m.hands == 3
+                            && m.link
+                            && m.enabled
+                            && button_h(ui, "暂停自动同步按钮", 210., BTN_SMALL_H, false)
+                        {
+                            action = Some("pc_disable");
+                        }
+                    });
                     label(ui, hint, 13., MUTED);
                 });
                 ui.vertical(|ui| {
@@ -2060,6 +2165,244 @@ impl Desk {
             station(ui, m);
             label(ui, "左右手频率为 SteamVR 每秒成功提交的手骨次数，可能与发送频率不同。", 13., MUTED);
         });
+        action
+    }
+
+    fn conn_state(&self) -> ConnState {
+        if matches!(self.busy_action, Some("query" | "probe"))
+            || self.reconnect.as_ref().is_some_and(|j| j.rx.is_some())
+        {
+            ConnState::Checking
+        } else if self.login_error == Some(headset::AUTH) {
+            ConnState::Auth
+        } else if self.login_error == Some(headset::TRUST) {
+            ConnState::Trust
+        } else if self.connect_error {
+            ConnState::Offline
+        } else if self.driver_check_failed {
+            ConnState::DriverFail
+        } else if self.checked || self.headset_version.is_some() {
+            ConnState::Connected
+        } else if self.reconnect.is_some() || self.monitor.paired {
+            ConnState::Offline
+        } else {
+            ConnState::Unknown
+        }
+    }
+    // The Home main (install) button appears only when the headset side
+    // is uninstalled or unreachable AND the PC side has no driver either.
+    fn install_needed(&self, m: &Monitor) -> bool {
+        !m.driver
+            && (self.headset_version.as_deref() == Some("none")
+                || matches!(
+                    self.conn_state(),
+                    ConnState::Offline
+                        | ConnState::Auth
+                        | ConnState::Trust
+                        | ConnState::DriverFail
+                ))
+    }
+    // Unified saved-login recovery: left retries with the same password,
+    // right deletes the saved credential and goes to re-entry. For a
+    // fingerprint mismatch the right button is the main path (green);
+    // for a login failure the left one is.
+    fn recovery_buttons(
+        &mut self,
+        ui: &mut e::Ui,
+        error: &'static str,
+    ) -> Option<&'static str> {
+        let mut action = None;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - GAP) / 2.;
+            if button(ui, "用相同密码重试", w, error == headset::AUTH) {
+                self.allow_saved_retry = true;
+                self.password_stage = false;
+                self.connect_error = false;
+                action = Some(self.pending.take().unwrap_or("query"));
+            }
+            let delete = if error == headset::TRUST {
+                button(ui, "删除凭据并重新输入", w, true)
+            } else {
+                button_danger(ui, "删除凭据并重新输入", w)
+            };
+            if delete {
+                self.reenter_after_forget = true;
+                action = Some("forget");
+            }
+        });
+        action
+    }
+    // Connection-state banner, separate from the setup-complete tag:
+    // checking = neutral + spinner, offline = amber + reason + retry
+    // (+ auto-retry note while a background retry is scheduled),
+    // connected = green.
+    fn connection_banner(
+        &mut self,
+        ui: &mut e::Ui,
+        m: &Monitor,
+    ) -> Option<&'static str> {
+        let state = self.conn_state();
+        if state == ConnState::Unknown {
+            return None;
+        }
+        let ip = if self.address.is_empty() {
+            self.last_address.clone()
+        } else {
+            self.address.clone()
+        };
+        let (dot, title, body): (C, &str, String) = match state {
+            ConnState::Checking => (
+                MUTED,
+                "连接状态：确认中",
+                tr("正在自动连接 {}…").replace("{}", &ip),
+            ),
+            ConnState::Connected => (
+                GREEN,
+                "连接状态：已连接",
+                if self.headset_version.as_deref() == Some("none") {
+                    tr("{} 连接正常。Steam Frame 侧驱动／软件未安装。").replace("{}", &ip)
+                } else {
+                    tr("{} 连接正常，驱动也已确认。").replace("{}", &ip)
+                },
+            ),
+            ConnState::Auth => (
+                AMBER,
+                "连接状态：未连接（SSH 登录失败）",
+                tr("保存的密码无法登录。可以用相同密码重试，或删除凭据并重新输入。")
+                    .to_owned(),
+            ),
+            ConnState::Trust => (
+                AMBER,
+                "连接状态：未连接（fingerprint 不一致）",
+                tr("主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。")
+                    .to_owned(),
+            ),
+            ConnState::DriverFail => (
+                AMBER,
+                "连接状态：已连接・驱动确认失败",
+                tr("已连接头显，但未能取得驱动版本。").to_owned(),
+            ),
+            _ => (
+                AMBER,
+                "连接状态：未连接",
+                if self.install_needed(m) {
+                    tr("头显无法连接，且 PC 侧也未安装驱动。可以一并安装。").to_owned()
+                } else if !self.stored {
+                    tr("未保存登录信息，无法自动连接。请重试并输入密码。").to_owned()
+                } else {
+                    tr("头显无响应。请检查电源、休眠或 IP 地址变化。").to_owned()
+                },
+            ),
+        };
+        let (fill, edge, title_color) = match state {
+            ConnState::Checking => (CARD2, EDGE, TEXT),
+            ConnState::Connected => (C::from_rgb(13, 42, 35), C::from_rgb(29, 74, 62), GREEN),
+            _ => (C::from_rgb(36, 29, 13), C::from_rgb(107, 85, 24), AMBER),
+        };
+        let mut action = None;
+        e::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, edge))
+            .corner_radius(11.)
+            .inner_margin(e::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(16., 26.), e::Sense::hover());
+                    ui.painter_at(rect).circle_filled(rect.center(), 6., dot);
+                    label_bold(ui, title, 14.5, title_color);
+                    if state == ConnState::Checking {
+                        ui.spinner();
+                    }
+                });
+                label(ui, &body, 13., MUTED);
+                match state {
+                    ConnState::Offline | ConnState::DriverFail
+                        if !self.install_needed(m) =>
+                    {
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - GAP) / 2.;
+                            if button(ui, "重试连接", w, true) {
+                                action = Some(if self.stored && self.save {
+                                    "query"
+                                } else {
+                                    "probe"
+                                });
+                            }
+                            if self.reconnect.is_some() {
+                                label(ui, "自动重试中", 12.5, MUTED);
+                            }
+                        });
+                    }
+                    ConnState::Auth | ConnState::Trust => {
+                        if let Some(error) = self.login_error.filter(|_| self.stored) {
+                            action = self.recovery_buttons(ui, error);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        action
+    }
+    // Auto-detect button; after a failed scan the button itself becomes
+    // the failure message and pressing it scans again.
+    fn detect_button(&mut self, ui: &mut e::Ui, width: f32) {
+        if self.scan.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                label(ui, "正在查找头显…", 13., GREEN);
+            });
+        } else if self.results.as_ref().is_some_and(|h| h.is_empty()) {
+            if button_outline(
+                ui,
+                "未检测到 IP 地址／重试",
+                width,
+                BTN_H,
+                C::from_rgb(36, 29, 13),
+                AMBER,
+                C::from_rgb(107, 85, 24),
+            ) {
+                self.discover();
+            }
+        } else if button(ui, "自动发现", width, false) {
+            self.discover();
+        }
+    }
+    // Candidate list: shown for several candidates (choosing one
+    // overwrites the input) or a single non-current candidate.
+    fn candidate_list(&mut self, ui: &mut e::Ui) {
+        let Some(hits) = &self.results else { return };
+        if hits.is_empty()
+            || !(hits.len() > 1 || self.identity.is_none() || !hits[0].1.current())
+        {
+            return;
+        }
+        let hits = hits.clone();
+        let mut chosen = None;
+        let width = (ui.available_width() - GAP) / 2.;
+        for row in hits.chunks(2) {
+            ui.horizontal(|ui| {
+                for &(ip, source) in row {
+                    let name = format!("{} ・ {}", ip, tr(source.label()));
+                    if choice(
+                        ui,
+                        vec2(width, ROW_HEIGHT),
+                        &name,
+                        Some(ip) == self.identity,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(ip);
+                    }
+                }
+            });
+        }
+        if let Some(ip) = chosen {
+            self.address = ip.to_string();
+            self.identity_changed();
+        }
     }
     fn summary_card(&mut self, ui: &mut e::Ui, m: &Monitor) {
         let mut action = None;
@@ -2099,22 +2442,19 @@ impl Desk {
                 (true, false) => tr("已配对。自动同步已暂停。恢复后只需启动 Steam Link 即可使用。").to_owned(),
             };
             label(ui, &body, 13., MUTED);
-            if let Some(a) = self.login_recovery(ui) {
+            // "Done" above only means setup is complete; the live
+            // connection state is the banner below.
+            if let Some(a) = self.connection_banner(ui, m) {
                 action = Some(a);
             }
-            ui.horizontal(|ui| {
+            // No main install button on Home. Resume stays even while
+            // offline; pause lives beside the both-hands-synced title.
+            if !m.enabled {
                 let w = (ui.available_width() - GAP) / 2.;
-                if button(ui, self.action_label("install"), w, true) {
-                    action = Some("install");
-                }
-                if m.enabled {
-                    if button(ui, "暂停自动同步按钮", w, false) {
-                        action = Some("pc_disable");
-                    }
-                } else if button(ui, "恢复自动同步按钮", w, false) {
+                if button(ui, "恢复自动同步按钮", w, false) {
                     action = Some("pc_enable");
                 }
-            });
+            }
         });
         if let Some(a) = action {
             self.start(a);
@@ -2164,19 +2504,12 @@ impl Desk {
                         self.address = self.last_address.clone();
                         self.identity_changed();
                     }
-                    if self.scan.is_some() {
-                        ui.spinner();
-                        label(ui, "正在查找头显…", 13., GREEN);
-                    } else if button(ui, "自动发现", w, false) {
-                        self.discover();
-                    }
-                } else if self.scan.is_some() {
-                    ui.spinner();
-                    label(ui, "正在查找头显…", 13., GREEN);
-                } else if button(ui, "自动发现", width, false) {
-                    self.discover();
+                    self.detect_button(ui, w);
+                } else {
+                    self.detect_button(ui, width);
                 }
             });
+            self.candidate_list(ui);
             label(ui, "头显的 IP 地址", 12.5, MUTED);
             let width = ui.available_width();
             ui.add(
@@ -2217,9 +2550,12 @@ impl Desk {
             return;
         }
         let m = self.monitor.clone();
-        if self.connect_error {
+        if self.connect_error && !m.paired {
+            // Checklist error screen is only for first-time setup
+            // failure. Once paired, Home stays put and the connection
+            // banner reports the failure, even after a manual retry.
             self.error_screen(ui);
-            if m.paired || m.driver {
+            if m.driver {
                 self.maintenance(ui);
             }
             return;
@@ -2228,15 +2564,29 @@ impl Desk {
             // Setup complete: status, summary, driver management. The
             // connection card (and its version check) is not shown; the
             // only version check is in the management heading.
-            self.status_card(ui, &m);
+            if let Some(a) = self.status_card(ui, &m) {
+                self.start(a);
+            }
             self.summary_card(ui, &m);
             self.maintenance(ui);
         } else if !m.paired && !m.driver {
             self.setup_intro(ui);
-            self.connection(ui, true);
+            self.connection(ui, true, true);
         } else {
-            self.status_card(ui, &m);
-            self.connection(ui, false);
+            if let Some(a) = self.status_card(ui, &m) {
+                self.start(a);
+            }
+            if m.paired {
+                let mut action = None;
+                card(ui, |ui| {
+                    action = self.connection_banner(ui, &m);
+                });
+                if let Some(a) = action {
+                    self.start(a);
+                }
+            }
+            // Recovery buttons already live in the banner when paired.
+            self.connection(ui, false, !m.paired);
             self.maintenance(ui);
         }
     }
@@ -2247,45 +2597,32 @@ impl Desk {
         label(
             ui,
             if error == headset::TRUST {
-                "主机 fingerprint 与保存的记录不一致。请先删除保存的凭据，再重新连接并确认新的 fingerprint。"
+                "主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。"
             } else {
-                "保存的密码可能已失效，请输入新密码，或删除保存的凭据。"
+                "保存的密码无法登录。可以用相同密码重试，或删除凭据并重新输入。"
             },
             13.,
             AMBER,
         );
-        let mut action = None;
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - GAP) / 2.;
-            if button(ui, "输入新密码", w, true) {
-                if self.pending.is_none() {
-                    self.pending = Some("query");
-                }
-                self.password_stage = true;
-                self.connect_error = false;
-            }
-            if button_danger(ui, "忘记凭据", w) {
-                action = Some("forget");
-            }
-        });
-        action
+        self.recovery_buttons(ui, error)
     }
     fn version_box(&self, ui: &mut e::Ui) {
         let app = env!("CARGO_PKG_VERSION");
         let (hmd_text, hmd_tag) = match self.headset_version.as_deref() {
-            None | Some("none") => (tr("仅管理头显").to_owned(), ("未安装", 1)),
+            None => ("—".to_owned(), ("未确认", 1)),
+            Some("none") => (tr("HMD 驱动／软件").to_owned(), ("未安装", 1)),
             Some("unknown") => (
-                tr("HMD 驱动：{}（此应用为 {}）")
+                tr("HMD 驱动／软件：{}（此应用为 {}）")
                     .replacen("{}", tr("旧版"), 1).replacen("{}", app, 1),
                 ("有更新", 2),
             ),
             Some(v) if v == app => (
-                tr("HMD 驱动：{}（此应用为 {}）")
+                tr("HMD 驱动／软件：{}（此应用为 {}）")
                     .replacen("{}", v, 1).replacen("{}", app, 1),
                 ("最新", 0),
             ),
             Some(v) => (
-                tr("HMD 驱动：{}（此应用为 {}）")
+                tr("HMD 驱动／软件：{}（此应用为 {}）")
                     .replacen("{}", v, 1).replacen("{}", app, 1),
                 ("有更新", 2),
             ),
@@ -2312,7 +2649,7 @@ impl Desk {
             }
         });
     }
-    fn connection(&mut self, ui: &mut e::Ui, show_version_check: bool) {
+    fn connection(&mut self, ui: &mut e::Ui, show_version_check: bool, show_recovery: bool) {
         let mut action = None;
         card(ui, |ui| {
             ui.horizontal(|ui| {
@@ -2336,14 +2673,7 @@ impl Desk {
                     self.guide = true;
                 }
             });
-            if self.scan.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    label(ui, "正在查找头显…", 13., GREEN);
-                });
-            } else if button(ui, "自动发现", ui.available_width(), false) {
-                self.discover();
-            }
+            self.detect_button(ui, ui.available_width());
             label(ui, "头显的 IP 地址", 12.5, MUTED);
             let width = ui.available_width();
             ui.add(
@@ -2355,43 +2685,38 @@ impl Desk {
                     .char_limit(15),
             );
             self.identity_changed();
-            if let Some(hits) = &self.results {
-                if hits.is_empty() {
-                    label(ui, "未发现头显，可手动输入 IP。", 13., AMBER);
-                } else if hits.len() > 1 || self.identity.is_none() || !hits[0].1.current() {
-                    let mut chosen = None;
-                    let width = (ui.available_width() - GAP) / 2.;
-                    for row in hits.chunks(2) {
-                        ui.horizontal(|ui| {
-                            for &(ip, source) in row {
-                                let name = format!("{} ・ {}", ip, tr(source.label()));
-                                if choice(ui, vec2(width, ROW_HEIGHT), &name,
-                                    Some(ip) == self.identity, false).clicked() {
-                                    chosen = Some(ip);
-                                }
-                            }
-                        });
-                    }
-                    if let Some(ip) = chosen {
-                        self.address = ip.to_string();
-                        self.identity_changed();
-                    }
+            self.candidate_list(ui);
+            if show_recovery {
+                if let Some(a) = self.login_recovery(ui) {
+                    action = Some(a);
                 }
-            }
-            if let Some(a) = self.login_recovery(ui) {
-                action = Some(a);
             }
             // Main button full width; version check is a secondary button
             // here only when driver management (with its own check in the
             // heading) is not on screen.
-            if self.checked {
-                if button_main(ui, self.action_label("install"),
-                    Some("已是最新版本的部分会被跳过"), ui.available_width()) {
-                    action = Some("install");
+            // Home main button: only during first setup / pairing, or
+            // when the headset side is uninstalled/unreachable and the
+            // PC side has no driver either (install both together).
+            let m = self.monitor.clone();
+            if !m.paired || self.install_needed(&m) {
+                if self.install_needed(&m) {
+                    if button_main(
+                        ui,
+                        self.action_label("install"),
+                        Some("连接并确认 fingerprint 后输入 SSH 密码"),
+                        ui.available_width(),
+                    ) {
+                        action = Some("install");
+                    }
+                } else if self.checked {
+                    if button_main(ui, self.action_label("install"),
+                        Some("已是最新版本的部分会被跳过"), ui.available_width()) {
+                        action = Some("install");
+                    }
+                } else if button_main(ui, "连接头显",
+                    Some("连接并确认 fingerprint 后输入 SSH 密码"), ui.available_width()) {
+                    action = Some(if self.stored && self.save { "query" } else { "probe" });
                 }
-            } else if button_main(ui, "连接头显",
-                Some("连接并确认 fingerprint 后输入 SSH 密码"), ui.available_width()) {
-                action = Some(if self.stored && self.save { "query" } else { "probe" });
             }
             if show_version_check && button(ui, "查询版本", ui.available_width(), false) {
                 action = Some("query");
@@ -2431,7 +2756,7 @@ impl Desk {
                     let pc = i == 1;
                     subcard(ui, |ui| {
                         ui.horizontal(|ui| {
-                            label_bold(ui, if pc { "仅管理电脑" } else { "仅管理头显" }, 15., TEXT);
+                            label_bold(ui, if pc { "仅管理电脑" } else { "HMD 驱动／软件" }, 15., TEXT);
                             ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
                                 if pc {
                                     label(ui, state.label(), 13., match state {
@@ -2442,7 +2767,14 @@ impl Desk {
                                 } else if let Some(v) = &self.headset_version {
                                     label(ui, match v.as_str() {
                                         "none" => "未安装", "unknown" => "旧版", s => s,
-                                    }, 13., GREEN);
+                                    }, 13., if v == "none" || v == "unknown" {
+                                        AMBER
+                                    } else {
+                                        GREEN
+                                    });
+                                } else {
+                                    // Version not confirmed yet.
+                                    label(ui, "—", 13., MUTED);
                                 }
                             });
                         });
@@ -2846,7 +3178,7 @@ impl eframe::App for Desk {
                     .show(ctx, |ui| {
                         ui.set_width(468.);
                         let title = match act {
-                            "frame_remove" => tr("卸载 HMD 驱动吗？").to_owned(),
+                            "frame_remove" => tr("卸载 HMD 驱动／软件吗？").to_owned(),
                             "pc_remove" => tr("卸载 PC 驱动吗？").to_owned(),
                             "forget" => tr("删除保存的信息吗？").to_owned(),
                             "uninstall" => tr("卸载双端驱动吗？").to_owned(),
@@ -2858,7 +3190,7 @@ impl eframe::App for Desk {
                             match act {
                                 "forget" => "仅删除当前地址保存在 Windows 中的 SSH 凭据。",
                                 "pc_remove" => "仅删除 PC 驱动，HMD 保持不变。",
-                                "frame_remove" => "仅删除 HMD 驱动，PC 保持不变。",
+                                "frame_remove" => "仅删除 HMD 驱动／软件，PC 保持不变。",
                                 _ => "将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。仅保留本项目校准，清除上游旧配置。",
                             },
                             13.5,
@@ -2866,13 +3198,13 @@ impl eframe::App for Desk {
                         );
                         let (removed, kept, warnings): (&str, &str, &[&str]) = match act {
                             "frame_remove" => (
-                                "HMD 驱动注册",
+                                "HMD 侧驱动／软件",
                                 "校准值、PC 驱动和配对",
                                 &["头显 SteamVR 将重启，串流会断开", "不影响与其他电脑的配对"],
                             ),
                             "pc_remove" => (
                                 "PC 驱动和自动同步注册",
-                                "校准值、HMD 驱动和配对",
+                                "校准值、HMD 驱动／软件和配对",
                                 &["同步将停止，重启电脑 SteamVR 后生效", "不影响与其他电脑的配对"],
                             ),
                             "forget" => (
@@ -2908,7 +3240,10 @@ impl eframe::App for Desk {
                     });
                 match answer {
                     Some(true) => self.start(act),
-                    Some(false) => self.confirm = None,
+                    Some(false) => {
+                        self.confirm = None;
+                        self.reenter_after_forget = false;
+                    }
                     None => {}
                 }
             }
@@ -3082,6 +3417,9 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 setup_error: None,
                 setup_message: None,
                 login_error: None,
+                driver_check_failed: false,
+                allow_saved_retry: false,
+                reenter_after_forget: false,
                 verified: None,
                 password_hint: false,
                 checked: false,
@@ -3128,6 +3466,85 @@ pub fn open(args: &[String]) -> io::Result<()> {
                     desk.connect_error = true;
                 }
                 "confirm" => desk.confirm = Some("frame_remove"),
+                // Connection-state previews (c01-c08 equivalents) built
+                // from the real state fields the banner derives from.
+                "c-checking" | "c-offline" | "c-auth" | "c-trust" | "c-driverfail"
+                | "c-connected" | "c-paused" | "c-install" => {
+                    desk.address = "192.168.1.20".into();
+                    desk.last_address = "192.168.1.20".into();
+                    desk.identity = Some(Ipv4Addr::new(192, 168, 1, 20));
+                    desk.stored = true;
+                    desk.save = true;
+                    if demo != "c-connected" {
+                        desk.monitor.link = false;
+                        desk.monitor.hands = 0;
+                        desk.monitor.received = 0;
+                        desk.monitor.hz = None;
+                        desk.monitor.hand_hz = [None, None];
+                        desk.headset_version = None;
+                        desk.frame_runtime = None;
+                    } else {
+                        desk.checked = true;
+                        desk.headset_version =
+                            Some(env!("CARGO_PKG_VERSION").to_owned());
+                    }
+                    let waiting = |desk: &mut Desk, active: bool| {
+                        let mut job =
+                            Reconnect::new(Ipv4Addr::new(192, 168, 1, 20));
+                        job.attempts = 1;
+                        job.next = Instant::now() + Duration::from_secs(3600);
+                        if active {
+                            // Preview never ticks the job (see
+                            // reconnect_tick), so a dropped sender is fine.
+                            job.rx = Some(mpsc::channel().1);
+                        }
+                        desk.reconnect = Some(job);
+                    };
+                    match demo {
+                        "c-checking" => waiting(&mut desk, true),
+                        "c-offline" => {
+                            desk.connect_error = true;
+                            waiting(&mut desk, false);
+                        }
+                        "c-auth" => desk.login_error = Some(headset::AUTH),
+                        "c-trust" => desk.login_error = Some(headset::TRUST),
+                        "c-driverfail" => {
+                            desk.driver_check_failed = true;
+                            waiting(&mut desk, false);
+                        }
+                        "c-paused" => {
+                            desk.monitor.enabled = false;
+                            desk.connect_error = true;
+                            waiting(&mut desk, false);
+                        }
+                        "c-install" => {
+                            desk.monitor.driver = false;
+                            desk.monitor.enabled = false;
+                            desk.pc_state = pc_manage::State::Missing;
+                            desk.connect_error = true;
+                        }
+                        _ => {}
+                    }
+                }
+                "detectfail" => {
+                    desk.monitor = Monitor {
+                        installed: true,
+                        ..Default::default()
+                    };
+                    desk.results = Some(Vec::new());
+                }
+                "password-auth" | "password-trust" => {
+                    desk.address = "192.168.1.20".into();
+                    desk.identity = Some(Ipv4Addr::new(192, 168, 1, 20));
+                    desk.password_stage = true;
+                    desk.stored = true;
+                    desk.save = true;
+                    desk.login_error = Some(if demo == "password-trust" {
+                        headset::TRUST
+                    } else {
+                        headset::AUTH
+                    });
+                }
                 _ => {
                     if desk.monitor.paired && desk.headset_version.is_none() {
                         desk.address = "192.168.1.20".into();
@@ -3165,14 +3582,14 @@ mod tests {
         for state in [Current, Update, Restart] {
             for version in ["0.5.8", env!("CARGO_PKG_VERSION")] {
                 assert_eq!(install_label(true, state, Some(version)), "一键升级");
-                assert_eq!(install_label(false, state, Some(version)), "一键安装");
+                assert_eq!(install_label(false, state, Some(version)), "一并安装驱动（Steam Frame／PC）");
             }
             for version in [None, Some("none"), Some("unknown")] {
-                assert_eq!(install_label(true, state, version), "一键安装");
+                assert_eq!(install_label(true, state, version), "一并安装驱动（Steam Frame／PC）");
             }
         }
         for state in [Missing, Cleanup] {
-            assert_eq!(install_label(true, state, Some("1.0.0")), "一键安装");
+            assert_eq!(install_label(true, state, Some("1.0.0")), "一并安装驱动（Steam Frame／PC）");
         }
     }
     #[test]
@@ -3189,11 +3606,13 @@ mod tests {
         );
     }
     #[test]
-    fn retry_only_unreachable_and_bounded() {
+    fn retry_only_transient_and_bounded() {
         let mut job = Reconnect::new(Ipv4Addr::new(10, 0, 0, 20));
         job.attempts = 1;
-        assert!(!job.retry("login failed"));
-        assert!(!job.retry("fingerprint mismatch"));
+        assert!(!job.retry(headset::AUTH));
+        assert!(!job.retry(headset::TRUST));
+        assert!(!job.retry(headset::CANCELLED));
+        assert!(job.retry("driver check failed"));
         assert!(job.retry(headset::CONNECT));
         assert!(job.next > Instant::now());
         job.attempts = 2;

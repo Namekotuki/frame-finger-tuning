@@ -172,11 +172,6 @@ pub fn scan() -> Hits {
     }
     ranked(hits)
 }
-pub fn single(rows: &[(Ipv4Addr, Source)]) -> Option<Ipv4Addr> {
-    let mut live = rows.iter().filter(|(_, s)| s.current());
-    let first = live.next()?.0;
-    live.next().is_none().then_some(first)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,15 +194,13 @@ mod tests {
         let b = Ipv4Addr::new(10, 1, 2, 4);
         merge(&mut map, b, Source::History);
         merge(&mut map, b, Source::Paired);
-        assert_eq!(single(&ranked(map.clone())), None);
         merge(&mut map, a, Source::Name);
         merge(&mut map, a, Source::Broadcast);
         merge(&mut map, a, Source::History);
         let rows = ranked(map.clone());
         assert_eq!(rows, [(a, Source::Broadcast), (b, Source::Paired)]);
-        assert_eq!(single(&rows), Some(a));
         merge(&mut map, b, Source::Name);
-        assert_eq!(single(&ranked(map)), None);
+        assert_eq!(ranked(map).len(), 2);
         for s in ["host.example", "other.domain.local", ".local", "-bad.local"] {
             assert!(!name_ok(s))
         }

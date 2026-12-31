@@ -227,7 +227,7 @@ bool writeHeartbeat(const std::string& directory,uint64_t session,uint64_t seque
 }
 int main(int argc,char** argv){
     bool startOff=false;
-    std::string path,snapshot,previewPage,previewLang;bool show=false;double duration=0;
+    std::string path,snapshot,previewPage,previewLang;bool show=false;double duration=0,previewScroll=0;
     for(int i=1;i<argc;++i){
         std::string arg=argv[i];
         if(arg=="--start-off"){startOff=true;continue;}
@@ -237,6 +237,7 @@ int main(int argc,char** argv){
         if(arg=="--profile")path=argv[i];
         else if(arg=="--preview-page")previewPage=argv[i];
         else if(arg=="--preview-lang")previewLang=argv[i];
+        else if(arg=="--preview-scroll"){try{previewScroll=std::stod(argv[i]);}catch(...){return 2;}if(!std::isfinite(previewScroll))return 2;}
         else if(arg=="--snapshot")snapshot=argv[i];
         else if(arg=="--seconds"){try{duration=std::stod(argv[i]);}catch(...){return 2;}if(!std::isfinite(duration)||duration<=0)return 2;}
         else return 2;
@@ -412,6 +413,13 @@ int main(int argc,char** argv){
         if(!rc){
             const auto closeFlag=overlay->SetOverlayFlag(h.main,vr::VROverlayFlags_EnableControlBarClose,true);
             if(closeFlag)tracePanel("controlBarClose",int(closeFlag));
+            // Vertical scrolling of the card region: discrete wheel
+            // notches and smooth trackpad scrolling both arrive as
+            // overlay events (mouse input mode is already set).
+            const auto discreteFlag=overlay->SetOverlayFlag(h.main,vr::VROverlayFlags_SendVRDiscreteScrollEvents,true);
+            if(discreteFlag)tracePanel("discreteScroll",int(discreteFlag));
+            const auto smoothFlag=overlay->SetOverlayFlag(h.main,vr::VROverlayFlags_SendVRSmoothScrollEvents,true);
+            if(smoothFlag)tracePanel("smoothScroll",int(smoothFlag));
         }
         tracePanel("createOverlay",int(rc));
         return !rc;
@@ -493,6 +501,16 @@ int main(int argc,char** argv){
     auto thumbs=live_meter::read(thumbPath);
     bool quickPage=true,otherPage=false,wasBusy=false;
     int detailSide=0; // fine-tuning hand sub-tab: 0 left, 1 right
+    // Card-region scroll offset (content px). Reset on every tab /
+    // hand switch; confirm dialogs, the calibration modal and the
+    // toast are fixed and never scroll.
+    double scrollY=0;
+    bool scrollDragging=false;
+    double scrollDragGrab=0; // pointer offset inside the scrollbar thumb
+    const auto currentPage=[&]{return otherPage?3:pairPage?2:quickPage?0:1;};
+    const auto clampScroll=[&]{
+        scrollY=std::clamp(scrollY,0.,guide::maxScroll(currentPage()));
+    };
     int confirmDialog=0; // 1 close settings, 2 quit app
     std::array<std::array<bool,2>,2> calibDone{};
     const auto calibStatePath=directory+"/calibration-state.txt";
@@ -665,8 +683,8 @@ int main(int argc,char** argv){
             auto updated=bumpers;
             auto& pad=updated[side];
             const auto& samples=fullTouchSamples[maxRow];
-            const bool ok=zeroBumper?live_meter::learn(pad,samples,false):
-                live_meter::padMaximum(samples,pad.low)>0&&live_meter::learn(pad,samples,true);
+            const bool ok=zeroBumper?live_meter::learn(pad,samples,false,true):
+                live_meter::padMaximum(samples,pad.low)>0&&live_meter::learn(pad,samples,true,true);
             if(!ok)toast(chinese?cj("肩键读数不稳或行程不足，保留原值。","バンパーの入力が不安定か、範囲が不足しています。以前の値を保持します。"):"Bumper unstable or too little range. Previous value kept.");
             else if(!saveBumpers(updated))toast(chinese?cj("肩键设置保存失败。","バンパー設定の保存に失敗しました。"):"Bumper save failed.");
             else toast(missName(side*5+1)+(zeroBumper?
@@ -796,6 +814,7 @@ int main(int argc,char** argv){
         if(wake.hidden)return;
         exitMenu.cancel();
         confirmDialog=0;fullSide=-1;if(!batchLearning)learnSide=-1;
+        scrollDragging=false;
         if(dragMarker>=0){profile=dragBefore;dragMarker=-1;}
         if(dragLeak>=0){pairCfg=pairBefore;dragLeak=-1;}
         if(keyboardTarget>=0){keyboardTarget=-1;keyboardText.clear();if(overlay)overlay->HideKeyboard();}
@@ -811,6 +830,7 @@ int main(int argc,char** argv){
         profile.fingers[0].dynamic=true;profile.fingers[5].dynamic=true;
         for(auto& sample:touchSamples)sample.cutoff=180;
         bumpers[0].dynamic=true;bumpers[1].dynamic=false;
+        for(auto& w:bumpers){w.enabled=1;w.manualLow=240;w.learnedLow=170;w.high=860;live_meter::syncLow(w);}
         curlMode=13;actualMode=13;readyCurl=1;pairMapping={true,true};
         if(previewPage=="separation-left-off")pairMapping={false,true};
         betaStatus.valid=true;betaStatus.on=true;betaStatus.present=true;
@@ -838,20 +858,49 @@ int main(int argc,char** argv){
             live[56+side]=50;live[58+2*side]=220;live[59+2*side]=260;
             live[64+5*side]=420;live[74+2*side]=450;live[75+2*side]=390;
         }
-        quickPage=previewPage=="quick"||previewPage=="calibrating"||previewPage=="close"||previewPage=="quit";
+        quickPage=previewPage=="quick"||previewPage.rfind("calibrating",0)==0
+            ||previewPage=="close"||previewPage=="quit";
         pairPage=previewPage=="separation"||previewPage=="separation-input"
-            ||previewPage=="separation-left-off";
+            ||previewPage=="separation-left-off"||previewPage=="calibrating-separation";
+        if(previewPage=="calibrating-separation")quickPage=false;
         otherPage=previewPage=="general";
+        scrollY=previewScroll;clampScroll();
         if(previewPage=="close")confirmDialog=1;
         if(previewPage=="quit")confirmDialog=2;
         if(previewPage=="detail-right"||previewPage=="detail-right-input")detailSide=1;
         if(previewPage=="detail-input"){keyboardTarget=0;keyboardText="25";}
         if(previewPage=="detail-right-input"){keyboardTarget=4;keyboardText="25";}
         if(previewPage=="separation-input"){keyboardTarget=100;keyboardText="";}
-        if(previewPage=="calibrating"){
-            learnSide=0;batchLearning=true;batchPrepareUntil=true;
+        if(previewPage=="calibrating"||previewPage=="calibrating-right"){
+            learnSide=previewPage=="calibrating-right"?1:0;
+            batchLearning=true;batchPrepareUntil=true;
             batchDeadline=live_meter::Clock::now()+std::chrono::seconds(2);
             batchStarted=std::chrono::steady_clock::now();
+        }
+        // Measurement-modal previews: each names only its own target.
+        if(previewPage=="calibrating-grip"){
+            fullSide=0;fullTouchAt=true;
+            fullDeadline=live_meter::Clock::now()+std::chrono::seconds(1);
+        }
+        if(previewPage=="calibrating-finger"||previewPage=="calibrating-bumper"
+           ||previewPage=="calibrating-bumper-open"){
+            maxRow=previewPage=="calibrating-finger"?6:0;
+            learnBumper=previewPage!="calibrating-finger";
+            zeroBumper=previewPage=="calibrating-bumper-open";
+            fullTouchAt=true;
+            fullDeadline=live_meter::Clock::now()+std::chrono::seconds(1);
+        }
+        if(previewPage=="calibrating-thumb"||previewPage=="calibrating-thumb-max"){
+            thumbCapture=1;thumbFull=previewPage=="calibrating-thumb-max";
+            thumbAt=live_meter::Clock::now()+std::chrono::seconds(1);
+        }
+        if(previewPage=="calibrating-separation"){
+            pairSide=1;pairStep=0;
+            pairAt=live_meter::Clock::now()+std::chrono::seconds(1);
+        }
+        if(previewPage=="calibrating-learn"){
+            learnRow=2;pendingLearnId="preview";
+            singleStart=live_meter::Clock::now();
         }
 #ifdef FRAME_COMPAT_OBSERVATION_UI
         compatVerdict="active";
@@ -881,6 +930,7 @@ int main(int argc,char** argv){
         if(!meterVisible&&dragging!=Slider::None)finishSlider();
         if(!meterVisible&&dragMarker>=0){profile=dragBefore;dragMarker=-1;dirty=true;}
         if(!meterVisible&&dragLeak>=0){pairCfg=pairBefore;dragLeak=-1;dirty=true;}
+        if(!meterVisible)scrollDragging=false;
         if(meterVisible!=wasVisible){wasVisible=meterVisible;dirty=true;if(!preview)meterBus.visible(meterVisible);}
         if(meterVisible&&heartbeatNow>=nextDisplay){
             nextDisplay=heartbeatNow+std::chrono::milliseconds(15);
@@ -1210,7 +1260,47 @@ int main(int argc,char** argv){
             }
             if(event.eventType==vr::VREvent_KeyboardClosed){keyboardTarget=-1;keyboardText.clear();dirty=true;continue;}
             if(!meterVisible)continue;
+            // Card-region scrolling. Blocked while a dialog/modal is
+            // up or numeric entry is open, so fixed chrome and the
+            // keyboard target never move under the pointer.
+            const bool scrollBlocked=confirmDialog||pairStep>=0||thumbCapture
+                ||batchPrepareUntil||fullTouchAt||!pendingLearnId.empty()
+                ||keyboardTarget>=0||dragMarker>=0||dragLeak>=0
+                ||dragging!=Slider::None;
+            if(event.eventType==vr::VREvent_ScrollDiscrete
+               ||event.eventType==vr::VREvent_ScrollSmooth){
+                if(!scrollBlocked&&std::isfinite(event.data.scroll.ydelta)){
+                    // Positive ydelta is wheel-up; content moves down.
+                    const double step=event.eventType==vr::VREvent_ScrollDiscrete?90.:160.;
+                    const double before=scrollY;
+                    scrollY-=event.data.scroll.ydelta*step;
+                    clampScroll();
+                    if(scrollY!=before)dirty=true;
+                }
+                continue;
+            }
+            // Clicks inside the viewport address unscrolled content
+            // coordinates; header/dialog/modal clicks stay in panel
+            // coordinates (their buttons are registered fixed).
+            const auto& scrollView=guide::scrollViews[currentPage()];
+            const bool modalFixed=confirmDialog||pairStep>=0||thumbCapture
+                ||batchPrepareUntil||fullTouchAt||!pendingLearnId.empty();
+            const auto contentY=[&](double y){
+                if(modalFixed||y<scrollView.viewY||y>=scrollView.viewY+scrollView.viewH)
+                    return y;
+                return y+scrollY;
+            };
             if(event.eventType==vr::VREvent_MouseMove){
+                if(scrollDragging){
+                    const double range=guide::maxScroll(currentPage());
+                    const double trackY=scrollView.viewY+8,trackH=scrollView.viewH-16;
+                    const double thumbH=std::max(64.,trackH*scrollView.viewH/scrollView.content);
+                    const double y=height-event.data.mouse.y;
+                    if(range>0&&trackH>thumbH)
+                        scrollY=range*std::clamp((y-scrollDragGrab-trackY)/(trackH-thumbH),0.,1.);
+                    clampScroll();dirty=true;
+                    continue;
+                }
                 if(dragging!=Slider::None&&event.trackedDeviceIndex==sliderDevice)setSlider(event.data.mouse.x);
                 if(dragMarker>=0){
                     const int row=dragMarker/2,kind=dragMarker%2;
@@ -1236,12 +1326,29 @@ int main(int argc,char** argv){
             // Sliders live on the General tab only; the spacing slider is
             // inert while spacing is off.
             const bool canSlide=meterVisible&&otherPage&&!confirmDialog&&pairStep<0&&!thumbCapture&&!batchPrepareUntil&&!fullTouchAt&&pendingLearnId.empty();
-            const double slideX=event.data.mouse.x,slideY=height-event.data.mouse.y;
+            const double slideX=event.data.mouse.x,slideY=contentY(height-event.data.mouse.y);
             const auto over=!canSlide?Slider::None
                 :finger_smoothing::hit(slideX,slideY,finger_smoothing::smoothingTrack)?Slider::Smoothing
                 :spreadEnabled&&finger_smoothing::hit(slideX,slideY,finger_smoothing::spreadTrack)?Slider::Spread
                 :Slider::None;
             if(event.eventType==vr::VREvent_MouseButtonDown){
+                // Scrollbar: press on the thumb drags it; press on the
+                // track jumps the thumb centre there and drags.
+                if(!scrollBlocked&&guide::maxScroll(currentPage())>0
+                   &&slideX>=guide::scrollBarX-6
+                   &&height-event.data.mouse.y>=scrollView.viewY
+                   &&height-event.data.mouse.y<scrollView.viewY+scrollView.viewH){
+                    const double range=guide::maxScroll(currentPage());
+                    const double trackY=scrollView.viewY+8,trackH=scrollView.viewH-16;
+                    const double thumbH=std::max(64.,trackH*scrollView.viewH/scrollView.content);
+                    const double thumbY=trackY+(trackH-thumbH)*std::clamp(scrollY/range,0.,1.);
+                    const double y=height-event.data.mouse.y;
+                    scrollDragging=true;
+                    scrollDragGrab=(y>=thumbY&&y<thumbY+thumbH)?y-thumbY:thumbH/2;
+                    if(trackH>thumbH)
+                        scrollY=range*std::clamp((y-scrollDragGrab-trackY)/(trackH-thumbH),0.,1.);
+                    clampScroll();dirty=true;continue;
+                }
                 if(over!=Slider::None){sliderDevice=event.trackedDeviceIndex;dragging=over;dirty=true;setSlider(slideX);continue;}
                 // Drag grips win over the numeric-entry buttons they
                 // overlap: scan grips first, regardless of the order
@@ -1265,6 +1372,7 @@ int main(int argc,char** argv){
                 }
                 continue;
             }
+            if(scrollDragging){scrollDragging=false;dirty=true;continue;}
             if(dragLeak>=0){
                 const int side=dragLeak/2;
                 dragLeak=-1;
@@ -1297,7 +1405,7 @@ int main(int argc,char** argv){
                 if(dragging==Slider::None)dragging=over;
                 setSlider(slideX);finishSlider();continue;
             }
-            double x=event.data.mouse.x,y=height-event.data.mouse.y;
+            double x=event.data.mouse.x,y=contentY(height-event.data.mouse.y);
             // A release on a marker grip (even if the press was
             // missed) must not fall through to the numeric-entry
             // button underneath it.
@@ -1310,7 +1418,8 @@ int main(int argc,char** argv){
             }
             // The toast banner covers the detail pinky button row;
             // clicks on it must not fall through to those buttons.
-            if(!confirmDialog&&heartbeatNow<noticeUntil&&x>=24&&x<1176&&y>=1096&&y<1162)continue;
+            if(!confirmDialog&&heartbeatNow<noticeUntil&&x>=24&&x<1176
+               &&height-event.data.mouse.y>=1096&&height-event.data.mouse.y<1162)continue;
             for(const auto& button:buttons)if(x>=button.x&&x<button.x+button.w&&y>=button.y&&y<button.y+button.h){
                 int action=button.action;
                 if(confirmDialog&&action!=821&&action!=822&&action!=824){break;}
@@ -1329,10 +1438,12 @@ int main(int argc,char** argv){
 
                 if(action>=800&&action<=803){
                     quickPage=action==800;pairPage=action==802;otherPage=action==803;
+                    scrollY=0;scrollDragging=false;
                     confirmDialog=0;noticeUntil={};dirty=true;buttons.clear();break;
                 }
                 if(action==804||action==805){
-                    detailSide=action-804;confirmDialog=0;noticeUntil={};dirty=true;buttons.clear();break;
+                    detailSide=action-804;scrollY=0;scrollDragging=false;
+                    confirmDialog=0;noticeUntil={};dirty=true;buttons.clear();break;
                 }
                 if(action>=810&&action<=812){
                     const char* next=action==810?"en":action==811?"zh":"ja";
@@ -1593,6 +1704,7 @@ int main(int argc,char** argv){
                         else if(op==1)w={};
                         else{
                             if(op==2||op==3)w.low=std::clamp(w.low+(op==2?-10:10),0,std::min(900,w.high-50));
+                            if(op==2||op==3||op==8)w.manualLow=w.learnedLow=w.low;
                             if(op==6||op==7)w.high=std::clamp(w.high+(op==6?-10:10),std::max(250,w.low+50),1000);
                             if(op==8)w.low=std::clamp(int(std::lround((x-buttonX)*100./buttonWidth))*10,0,std::min(900,w.high-50));
                             w.enabled=1;
@@ -1692,7 +1804,7 @@ int main(int argc,char** argv){
                         calibDone={};
                         if(!saveCalibDone())noteFailure("记录状态","記録状態","recorded state");
                         live_meter::Config bumperDefaults{};
-                        for(auto& w:bumperDefaults)w.low=200;
+                        for(auto& w:bumperDefaults){w.low=200;w.manualLow=200;w.learnedLow=200;}
                         if(!saveBumpers(bumperDefaults))noteFailure("肩键","バンパー","bumper");
                         if(!saveThumbs({}))noteFailure("拇指","親指","thumb");
                         if(live_meter::saveZones(zonePath,{}))zoneCfg={};
@@ -1746,12 +1858,28 @@ int main(int argc,char** argv){
                         break;
                     }
                     if(op==0)w.enabled=!w.enabled;
-                    else if(op==1)w.dynamic=!w.dynamic;
-                    else {
+                    else if(op==1){
+                        // Manual and learned deadzones are stored
+                        // apart; toggling only selects which one is
+                        // effective, it never overwrites the other.
+                        if(w.manualLow<0)w.manualLow=w.low;
+                        if(w.learnedLow<0)w.learnedLow=w.low;
+                        w.dynamic=!w.dynamic;
+                        live_meter::syncLow(w);
+                    }else {
+                        // +/- edits the manual value (starting from
+                        // the displayed one) and selects manual; the
+                        // learned value is kept for switching back.
                         const int value=op==6?int(std::lround((x-buttonX)*100./buttonWidth))*10:w.low+(op==2?-10:10);
-                        w.low=std::clamp(value,0,std::min(900,w.high-50));w.enabled=1;w.dynamic=0;
+                        w.manualLow=std::clamp(value,0,std::min(900,w.high-50));
+                        if(w.learnedLow<0)w.learnedLow=w.low;
+                        w.enabled=1;w.dynamic=0;
+                        live_meter::syncLow(w);
                     }
                     if(!saveBumpers(updated))toast(chinese?cj("肩键设置保存失败。","バンパー設定の保存に失敗しました。"):"Bumper save failed.");
+                    else if(op==1)toast(std::string(side?(chinese?cj("右手","右手"):"Right hand"):(chinese?cj("左手","左手"):"Left hand"))+(chinese?cj(" · 肩键死区："," · バンパーのデッドゾーン："):" · Bumper deadzone: ")
+                        +(w.dynamic?(chinese?cj("学习值 ","学習値 "):"learned "):(chinese?cj("手动 ","手動 "):"manual "))
+                        +std::to_string((w.low+5)/10)+"%");
                     else toast(chinese?cj("肩键设置已保存。","バンパーの設定を保存しました。"):"Bumper settings saved.");
                     dirty=true;break;
                 }
@@ -1919,8 +2047,9 @@ int main(int argc,char** argv){
                     tr(cj("详细设置","詳細設定"),"Fine tuning"),
                     tr(cj("无名指与小指分离修正","薬指と小指の分離補正"),"Ring & pinky separation"),
                     tr(cj("通用","全般"),"General")};
+                const double tabX[4]={24,276,528,924},tabW[4]={240,240,384,252};
                 for(int i=0;i<4;++i)
-                    guide::action(cr,buttons,800+i,24+i*291,84,279,48,tabs[i],page==i?1:0);
+                    guide::action(cr,buttons,800+i,tabX[i],84,tabW[i],48,tabs[i],page==i?1:0);
             };
             const auto drawConfirm=[&]{
                 if(onlyMeters||!confirmDialog)return;
@@ -1947,6 +2076,24 @@ int main(int argc,char** argv){
                     guide::action(cr,buttons,822,288,680,624,56,tr(cj("取消","キャンセル"),"Cancel"));
                 }
             };
+            // Card-region scrolling: clip to the page viewport and
+            // translate content by -scrollY. Headers above the
+            // viewport, the confirm dialog, the calibration modal and
+            // the toast are drawn outside this transform (fixed).
+            // Buttons register unscrolled content coordinates; hit
+            // testing adds scrollY back inside the viewport.
+            clampScroll();
+            const auto beginScroll=[&](int page){
+                const auto& v=guide::scrollViews[page];
+                cairo_save(cr);
+                cairo_rectangle(cr,0,v.viewY,1200,v.viewH);
+                cairo_clip(cr);
+                cairo_translate(cr,0,-scrollY);
+            };
+            const auto endScroll=[&](int page){
+                cairo_restore(cr);
+                if(!onlyMeters)guide::scrollBar(cr,page,scrollY);
+            };
             if(otherPage){
 #include "general-panel.inc"
             }else if(pairPage){
@@ -1965,9 +2112,14 @@ int main(int argc,char** argv){
                 const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:en);};
                 const auto handName=[&](int side){
                     return side?tr(cj("右手","右手"),"Right hand"):tr(cj("左手","左手"),"Left hand");};
-                std::string target,pose,leftStatus,rightStatus,note;
+                // Target/status name only what is actually recorded:
+                // one hand, one finger, the bumper or the thumb. The
+                // recording itself is likewise scoped (batch mask,
+                // fullSide/maxRow sample filter, thumb mask, pairSide).
+                std::string target,pose,status,note;
                 const std::string measuring=tr(cj("测量中…","測定中…"),"Measuring…");
-                const std::string unchanged=tr(cj("记录保持不变（不会更改）","記録済み（変更されません）"),"Recording kept (unchanged)");
+                const auto statusFor=[&](const std::string& who){
+                    return who+" ・ "+measuring;};
                 if(pairStep>=0&&pairSide>=0){
                     target=handName(pairSide)+" "+(pairStep
                         ?tr(cj("只弯小指","小指だけ曲げる"),"Bend pinky only")
@@ -1975,68 +2127,84 @@ int main(int argc,char** argv){
                         +" ・ "+tr(cj("仅这只手 · 步骤 ","この手のみ ・ 手順 "),"This hand only · Step ")
                         +std::to_string(pairStep+1)+" / 2";
                     pose=pairStep
-                        ?tr(cj("小指稍靠下轻贴握把，无名指离开。","小指を少し下の位置に当て、薬指は離してください。"),"Touch lower with pinky. Keep ring clear.")
-                        :tr(cj("无名指稍靠上轻贴握把，小指离开。","薬指を少し上の位置に当て、小指は離してください。"),"Touch higher with ring. Keep pinky clear.");
-                    leftStatus=pairSide==0?measuring:unchanged;
-                    rightStatus=pairSide==1?measuring:unchanged;
+                        ?tr(cj("小指稍靠下用力弯曲，无名指离开。","小指を少し下の位置でしっかり曲げ、薬指は離してください。"),"Bend the pinky firmly, a little lower. Keep ring clear.")
+                        :tr(cj("无名指稍靠上用力弯曲，小指离开。","薬指を少し上の位置でしっかり曲げ、小指は離してください。"),"Bend the ring firmly, a little higher. Keep pinky clear.");
+                    status=statusFor(handName(pairSide));
                     note=tr(cj("取消后以前的分离修正设置会保留。","キャンセルしても以前の分離補正の設定は残ります。"),"Cancelling keeps the previous separation settings.");
                 }else if(learnSide>=0||batchPrepareUntil||batchLearning){
                     const int side=learnSide;
                     target=(side>=0?handName(side)+" ":"")
                         +tr(cj("1. 记录张开状态","1. 開いた状態を記録"),"1. Record open hand")
-                        +(side>=0?" ・ "+tr(cj("仅这只手 · 步骤 1 / 2","左手のみ ・ ステップ 1 / 2"),"This hand only · Step 1 / 2")
-                                 :" ・ "+tr(cj("全指 · 步骤 1 / 2","全指 ・ ステップ 1 / 2"),"All fingers · Step 1 / 2"));
-                    if(side==1)target=handName(1)+" "+tr(cj("1. 记录张开状态","1. 開いた状態を記録"),"1. Record open hand")
-                        +" ・ "+tr(cj("仅右手 · 步骤 1 / 2","右手のみ ・ ステップ 1 / 2"),"Right hand only · Step 1 / 2");
+                        +(side>=0?tr(cj(" ・ 仅这只手 · 步骤 1 / 2"," ・ この手のみ ・ ステップ 1 / 2")," · This hand only · Step 1 / 2")
+                                 :tr(cj(" ・ 全指 · 步骤 1 / 2"," ・ 全指 ・ ステップ 1 / 2")," · All fingers · Step 1 / 2"));
                     pose=tr(cj("松开扳机，伸直手指，拇指离开触摸区。","トリガーを離し、指を伸ばして、親指を浮かせてください。"),"Release the trigger, straighten your fingers and lift your thumb clear.");
-                    leftStatus=side==1?unchanged:measuring;
-                    rightStatus=side==0?unchanged:measuring;
+                    status=statusFor(side>=0?handName(side)
+                        :tr(cj("双手","両手"),"Both hands"));
                     note=tr(cj("没测到的手指可以在同一画面重新测量。取消后以前的校准值会保留。",
                                "測定できなかった指だけ、同じ画面で再測定できます。キャンセルしても以前のキャリブレーション値は残ります。"),
                             "Fingers that could not be measured can be retried on the same screen. Cancelling keeps previous calibration values.");
-                }else if(fullTouchAt||thumbCapture){
+                }else if(fullTouchAt&&maxRow>=0){
+                    // One finger (or the bumper): name that target only.
+                    const int side=maxRow/4;
+                    const std::string who=learnBumper
+                        ?handName(side)+" "+tr(cj("肩键","バンパー"),"bumper")
+                        :missName(maxRow/4*5+1+maxRow%4)
+                            +(maxRow%4==0?tr(cj("（扳机）","（トリガー）")," (trigger)"):"");
+                    target=who+" ・ "+(zeroBumper
+                        ?tr(cj("记录张开状态","開いた状態を記録"),"Record open position")
+                        :tr(cj("记录弯曲状态","曲げた状態を記録"),"Record bent position"));
+                    pose=learnBumper
+                        ?(zeroBumper?tr(cj("手指离开肩键。","バンパーから指を離してください。"),"Lift your finger off the bumper.")
+                                     :tr(cj("请用力握住肩键。","バンパーをしっかり握ってください。"),"Grip the bumper firmly."))
+                        :(maxRow%4==0?tr(cj("请用力握住扳机。","トリガーをしっかり握ってください。"),"Grip the trigger firmly.")
+                                      :tr(cj("请用目标手指用力握紧。","対象の指でしっかり握ってください。"),"Grip firmly with the target finger."));
+                    status=statusFor(who);
+                    note=tr(cj("取消后以前的校准值会保留。","キャンセルしても以前のキャリブレーション値は残ります。"),"Cancelling keeps previous calibration values.");
+                }else if(fullTouchAt){
                     const int side=fullSide;
                     target=(side>=0?handName(side)+" ":"")
                         +tr(cj("2. 记录握紧状态","2. 握った状態を記録"),"2. Record grip")
-                        +(side>=0?" ・ "+tr(cj("仅这只手 · 步骤 2 / 2","この手のみ ・ ステップ 2 / 2"),"This hand only · Step 2 / 2")
-                                 :" ・ "+tr(cj("全指 · 步骤 2 / 2","全指 ・ ステップ 2 / 2"),"All fingers · Step 2 / 2"));
-                    if(side==0)target=handName(0)+" "+tr(cj("2. 记录握紧状态","2. 握った状態を記録"),"2. Record grip")
-                        +" ・ "+tr(cj("左手のみ · ステップ 2 / 2","左手のみ ・ ステップ 2 / 2"),"Left hand only · Step 2 / 2");
-                    if(side==1)target=handName(1)+" "+tr(cj("2. 记录握紧状态","2. 握った状態を記録"),"2. Record grip")
-                        +" ・ "+tr(cj("右手のみ · ステップ 2 / 2","右手のみ ・ ステップ 2 / 2"),"Right hand only · Step 2 / 2");
-                    pose=tr(cj("请按平时的方式握住控制器。无名指稍靠上，小指稍靠下。",
-                               "普段どおりにコントローラーを握ってください。薬指は少し上、小指は少し下に置いてください。"),
-                            "Grip the controller as usual. Ring a little higher, pinky a little lower.");
-                    if(maxRow>=0){
-                        target=missName(maxRow/4*5+1+maxRow%4)+" ・ "+tr(cj("最大记录","最大記録"),"Max recording");
-                        pose=maxRow%4==0?(learnBumper
-                            ?(zeroBumper?tr(cj("手指离开肩键。","バンパーから指を離してください。"),"Lift your finger off the bumper.")
-                                        :tr(cj("只轻贴肩键。","バンパーだけに軽く触れてください。"),"Touch the bumper only, lightly."))
-                            :tr(cj("只轻贴扳机。","トリガーだけに軽く触れてください。"),"Touch the trigger only, lightly."))
-                            :tr(cj("目标手指轻贴对应感应区，无需用力按压。","対象の指でセンサーに軽く触れてください。強く握る必要はありません。"),"Touch the indicated sensor gently. No need to squeeze.");
-                    }
-                    leftStatus=side==1?unchanged:measuring;
-                    rightStatus=side==0?unchanged:measuring;
+                        +(side>=0?tr(cj(" ・ 仅这只手 · 步骤 2 / 2"," ・ この手のみ ・ ステップ 2 / 2")," · This hand only · Step 2 / 2")
+                                 :tr(cj(" ・ 全指 · 步骤 2 / 2"," ・ 全指 ・ ステップ 2 / 2")," · All fingers · Step 2 / 2"));
+                    pose=tr(cj("请按平时的方式用力握住。无名指稍靠上，小指稍靠下。",
+                               "普段どおりにしっかり握ってください。薬指は少し上、小指は少し下に。"),
+                            "Grip firmly, as usual. Ring a little higher, pinky a little lower.");
+                    status=statusFor(side>=0?handName(side)
+                        :tr(cj("双手","両手"),"Both hands"));
                     note=tr(cj("没测到的手指可以在同一画面重新测量。取消后以前的校准值会保留。",
                                "測定できなかった指だけ、同じ画面で再測定できます。キャンセルしても以前のキャリブレーション値は残ります。"),
                             "Fingers that could not be measured can be retried on the same screen. Cancelling keeps previous calibration values.");
+                }else if(thumbCapture){
+                    // Thumb-only recording (zero/max on the thumb card).
+                    const int side=thumbCapture==2?1:0;
+                    const std::string who=thumbCapture==3
+                        ?tr(cj("双手拇指","両手の親指"),"Both thumbs")
+                        :handName(side)+" "+tr(cj("拇指","親指"),"thumb");
+                    target=who+" ・ "+(thumbFull
+                        ?tr(cj("记录最大值","最大を記録"),"Record max")
+                        :tr(cj("记录归零","ゼロを記録"),"Record zero"));
+                    pose=thumbFull
+                        ?tr(cj("请用拇指用力按住。","親指をしっかり押し当ててください。"),"Press firmly with your thumb.")
+                        :tr(cj("拇指离开触摸区。","親指を浮かせてください。"),"Lift your thumb clear.");
+                    status=statusFor(who);
+                    note=tr(cj("取消后以前的校准值会保留。","キャンセルしても以前のキャリブレーション値は残ります。"),"Cancelling keeps previous calibration values.");
                 }else if(learnRow>=0){
-                    target=missName(learnRow/4*5+1+learnRow%4)+" ・ "+
+                    const std::string who=missName(learnRow/4*5+1+learnRow%4);
+                    target=who+" ・ "+
                         tr(cj("学习张开状态","開いた状態を学習"),"Learn open position");
                     pose=tr(cj("伸直这根手指，保持不动。","この指を伸ばして、そのまま動かさないでください。"),"Extend this finger and hold still.");
-                    leftStatus=learnRow/4==0?measuring:unchanged;
-                    rightStatus=learnRow/4==1?measuring:unchanged;
+                    status=statusFor(who);
                     note=tr(cj("取消后以前的校准值会保留。","キャンセルしても以前のキャリブレーション値は残ります。"),"Cancelling keeps previous calibration values.");
                 }else{
                     target=tr(cj("校准中","キャリブレーション中"),"Calibrating");
                     pose=tr(cj("请保持姿势。","そのままの姿勢を保ってください。"),"Hold the pose.");
-                    leftStatus=rightStatus=measuring;
+                    status=measuring;
                     note=tr(cj("取消后以前的校准值会保留。","キャンセルしても以前のキャリブレーション値は残ります。"),"Cancelling keeps previous calibration values.");
                 }
                 // Cancel is offered in every calibration state,
                 // including batch open-hand sampling and single-finger
                 // learn; previous values are kept (see action 701).
-                guide::modal(cr,buttons,phase,chinese,pose,target,leftStatus,rightStatus,note,701);
+                guide::modal(cr,buttons,phase,chinese,pose,target,status,note,701);
             }
             cairo_restore(cr);
             if(preview){
@@ -2045,7 +2213,7 @@ int main(int argc,char** argv){
             }
             const bool creating=!iconReady;
             auto& h=creating?cleanup.pending:static_cast<Handles&>(cleanup);
-            bool ok=texture.update(cleanup.surface,onlyMeters,otherPage?3:pairPage?2:quickPage?0:1);
+            bool ok=texture.update(cleanup.surface,onlyMeters,currentPage(),scrollY);
             if(!ok)tracePanel("texture-update",-1);
             if(ok&&creating)ok=createOverlay(h);
             if(ok){

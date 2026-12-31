@@ -42,6 +42,17 @@ int main(){
  auto shortWindow=bank.takeLearningResult();assert(shortWindow&&!shortWindow->applied&&shortWindow->samples==1);
  bank.forward(original,receiver,input[7]->scalar.component,.62f,0,1029);assert(received==0);
  bank.forward(original,receiver,input[6]->scalar.component,.1f,0,1029);assert(received==0);
+ // 手動/学習値 toggle: manual threshold and learned baseline are kept
+ // apart, and switching back to learned reports the recorded cutoff
+ // immediately (stationary finger, no new forward call) instead of 0.
+ profile.fingers[7].dynamic=false;profile.fingers[7].threshold=.35;
+ assert(bank.renew(profile,3,true,1029,1029,1029));
+ assert(bank.status(1029).cutoff[7]==350);
+ profile.fingers[7].dynamic=true;
+ assert(bank.renew(profile,4,true,1029,1029,1029));
+ assert(bank.status(1029).cutoff[7]==630);
+ assert(bank.status(1029).learned==(1u<<7));
+ profile.fingers[7].threshold=.2;
  bank.forward(original,receiver,0x300000001,.1f,0,1029);assert(received==.1f);
  bank.off();bank.forward(original,receiver,input[7]->scalar.component,.6f,0,1029);assert(received==.6f);
  profile.requested=false;assert(bank.renew(profile,3,true,1030,1030,1030));

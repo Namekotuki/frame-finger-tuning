@@ -156,11 +156,12 @@ inline void banner(cairo_t* cr,const std::string& label,bool warn,double y){
  box(cr,36,y+15,6,36,3,warn?1.:.35,warn?.72:.92,warn?.35:.76);
  wrap(cr,60,y+28,1092,19,26,label,warn?1.:.68,warn?.82:.99,warn?.55:.88,2);
 }
-// Calibration / measurement modal. target names one hand and one step
-// (never "all ten fingers" for a one-hand recording).
+// Calibration / measurement modal. target and status name only what is
+// actually being recorded (one hand, one finger, the bumper, ...), so a
+// one-hand recording never looks like both hands are being measured.
 inline void modal(cairo_t* cr,std::vector<Button>& buttons,const Progress& p,bool zh,
                   const std::string& pose,const std::string& target,
-                  const std::string& leftStatus,const std::string& rightStatus,
+                  const std::string& status,
                   const std::string& note,int cancel){
  cairo_set_source_rgba(cr,.01,.035,.06,.81);cairo_paint(cr);buttons.clear();textRects().clear();
  box(cr,108,180,984,700,28,.09,.14,.192);
@@ -172,12 +173,8 @@ inline void modal(cairo_t* cr,std::vector<Button>& buttons,const Progress& p,boo
     :(zh?cj("请保持不动（测量中 1.5 秒）","そのまま動かさないでください（測定中 1.5秒）"):"Hold still (measuring, 1.5 s)"),.7,.80,.89,true);
  box(cr,190,578,820,18,9,.18,.25,.32);
  if(p.fraction>.002)box(cr,190,578,820*p.fraction,18,std::min(9.,410*p.fraction),.33,.89,.74);
- for(int side=0;side<2;++side){
-  const double x=190+420*side;
-  box(cr,x,624,400,64,12,.12,.17,.23);
-  fit(cr,x+20,664,90,20,side?(zh?cj("右手","右手"):"Right"):(zh?cj("左手","左手"):"Left"));
-  fit(cr,x+112,664,272,18,side?rightStatus:leftStatus,.55,.90,.80);
- }
+ box(cr,320,624,560,64,12,.12,.17,.23);
+ fit(cr,344,664,512,20,status,.55,.90,.80,true);
  if(cancel>=0)action(cr,buttons,cancel,425,716,350,66,zh?cj("取消","キャンセル"):"Cancel",3);
  else fit(cr,168,758,864,20,zh?cj("请保持面板开启，完成后自动保存。","ダッシュボードを開いたままにしてください。結果は自動で保存されます。"):"Keep the dashboard open. Results save automatically.",.72,.80,.87,true);
  wrap(cr,208,824,784,17,25,note,.62,.72,.80,2);
@@ -186,13 +183,13 @@ inline void modal(cairo_t* cr,std::vector<Button>& buttons,const Progress& p,boo
 inline void meters(cairo_t* cr,bool zh,const live_meter::Samples& live,double y0){
  const char* cn[]={cj("拇指","親指"),cj("食指","人差し指"),cj("中指","中指"),cj("无名指","薬指"),cj("小拇指","小指")};const char* en[]={"Thumb","Index","Middle","Ring","Pinky"};
  for(int side=0;side<2;++side){double x=24+588*side;
-  box(cr,x,y0,564,340,17,.092,.137,.185);
-  fit(cr,x+24,y0+44,180,26,side?(zh?cj("右手","右手"):"Right hand"):(zh?cj("左手","左手"):"Left hand"));
+  box(cr,x,y0,564,392,17,.092,.137,.185);
+  fit(cr,x+24,y0+48,180,26,side?(zh?cj("右手","右手"):"Right hand"):(zh?cj("左手","左手"):"Left hand"));
   bool synced=false;
   for(int j=0;j<5;++j)synced|=live[side*16+1+j*3]>=0;
-  fit(cr,x+364,y0+40,176,18,synced?(zh?cj("同步中","同期中"):"Synced"):(zh?cj("等待输入","入力待ち"):"Waiting"),
+  fit(cr,x+364,y0+44,176,18,synced?(zh?cj("同步中","同期中"):"Synced"):(zh?cj("等待输入","入力待ち"):"Waiting"),
       synced?.43:.95,synced?.92:.81,synced?.74:.49,true);
-  for(int j=0;j<5;++j){int k=side*16+1+j*3;int raw=live[k],out=live[k+1];double y=y0+72+54*j;
+  for(int j=0;j<5;++j){int k=side*16+1+j*3;int raw=live[k],out=live[k+1];double y=y0+84+62*j;
    fit(cr,x+24,y+22,96,21,zh?cn[j]:en[j],.84,.90,.94);
    for(int row=0;row<2;++row){int value=row?out:raw;double h=row?12:7;double top=y+(row?14:0);
     box(cr,x+132,top,300,h,3,.16,.22,.28);
@@ -232,7 +229,41 @@ inline void spreadDiagram(cairo_t* cr,bool zh,double x,double y,double w){
 }
 // Layout constants shared by drawing, hit testing and partial uploads.
 // One hand at a time: the selected hand uses the full panel width.
-constexpr double detailCardY=308,detailCardH=844,detailBarX=190,detailBarW=700;
+// Vertical scrolling: the top bar (and each page's own header above
+// viewY) stays fixed; only the card region inside the viewport
+// scrolls. The toast strip at y=1096 is fixed too, so every viewport
+// ends at 1088. Content coordinates are unscrolled panel coordinates;
+// drawing translates by -scrollY inside a clip of the viewport, and
+// hit testing adds scrollY back for clicks inside the viewport.
+// content is the content height measured from viewY (including the
+// bottom padding), so maxScroll = max(0, content - viewH).
+struct ScrollView{double viewY,viewH,content;};
+constexpr ScrollView scrollViews[4]={
+ {176,816,880},   // quick setup: meters + calibration (toggle is a fixed footer)
+ {356,732,1120},  // fine tuning: thumb + four finger cards (one hand)
+ {332,756,806},   // ring/pinky separation: manual adjustment cards
+ {140,948,1040},  // general: spacing / smoothing / close / quit
+};
+constexpr double maxScroll(int page){
+ const auto& v=scrollViews[page];
+ return v.content>v.viewH?v.content-v.viewH:0.;
+}
+// Scrollbar for the card region, drawn in fixed panel coordinates at
+// the right edge (content cards end at x=1176). Track/thumb geometry
+// is shared with the drag handling in the overlay.
+constexpr double scrollBarX=1180,scrollBarW=12;
+inline void scrollBar(cairo_t* cr,int page,double scrollY){
+ const auto& v=scrollViews[page];
+ const double range=maxScroll(page);
+ if(range<=0)return;
+ const double trackY=v.viewY+8,trackH=v.viewH-16;
+ const double thumbH=std::max(64.,trackH*v.viewH/v.content);
+ const double thumbY=trackY+(trackH-thumbH)*std::clamp(scrollY/range,0.,1.);
+ textRects().clear(); // fixed chrome; content text rects are unscrolled
+ box(cr,scrollBarX,trackY,scrollBarW,trackH,6,.16,.22,.28);
+ box(cr,scrollBarX,thumbY,scrollBarW,thumbH,6,.35,.90,.75);
+}
+constexpr double detailBarX=190,detailBarW=700;
 constexpr double quickMetersY=184;
-constexpr double separationMetersY=656;
+constexpr double separationMetersY=676;
 }
