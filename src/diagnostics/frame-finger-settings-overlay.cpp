@@ -2037,7 +2037,7 @@ int main(int argc,char** argv){
                 const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:en);};
                 guide::fit(cr,24,40,700,30,"Frame Finger Tuning");
                 guide::fit(cr,24,68,840,16,sub,.62,.72,.80);
-                guide::fit(cr,1000,68,176,16,"v1.1.3",.62,.72,.80,true);
+                guide::fit(cr,1000,68,176,16,"v1.1.3-fork1",.62,.72,.80,true);
                 const char* langs[3]={"English","中文","日本語"};
                 const bool active[3]={!chinese,japanese==false&&chinese,japanese};
                 for(int i=0;i<3;++i)

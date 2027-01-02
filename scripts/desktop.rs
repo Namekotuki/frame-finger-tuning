@@ -1105,6 +1105,7 @@ impl Reconnect {
                 save: false,
                 use_saved: true,
                 verified_fingerprint: None,
+                reconfirm_fingerprint: false,
             };
             let result = headset::run("query", login, &tx);
             let _ = tx.send(headset::Event::Done(result));
@@ -1143,6 +1144,10 @@ struct Desk {
     address: String,
     scan: Option<Receiver<discovery::Hits>>,
     results: Option<discovery::Hits>,
+    // Several detected candidates awaiting a choice in the popup.
+    // Cancelling clears only this; the scan results stay, so the
+    // auto-detect button does not immediately scan again.
+    ip_choice: Option<discovery::Hits>,
     monitor: Monitor,
     counters: SubmissionCounters,
     pc_cache: pc_manage::Cache,
@@ -1177,6 +1182,10 @@ struct Desk {
     // One explicit retry with the saved password, bypassing the
     // saved-login-failure guard in start_inner exactly once.
     allow_saved_retry: bool,
+    // Staged fingerprint recovery requested from the mismatch screen:
+    // re-fetch and re-confirm the fingerprint, replace the saved pin,
+    // then authenticate with the saved password.
+    retrust: bool,
     // After deleting the saved credential, go to password re-entry.
     reenter_after_forget: bool,
     // Fingerprint verified by probe/login for one address this session.
@@ -1367,6 +1376,7 @@ impl Desk {
         let (tx, rx) = mpsc::channel();
         self.scan = Some(rx);
         self.results = None;
+        self.ip_choice = None;
         thread::spawn(move || {
             let _ = tx.send(discovery::scan());
         });
@@ -1380,10 +1390,14 @@ impl Desk {
         };
         // A single detected candidate overwrites the input field, even
         // over a typed or previously paired address. With several
-        // candidates the list stays and choosing one overwrites.
+        // candidates a popup asks which one to use; choosing one
+        // overwrites the field, cancelling leaves it unchanged.
         if self.busy.is_none() && hits.len() == 1 {
             self.address = hits[0].0.to_string();
             self.identity_changed();
+        }
+        if hits.len() > 1 {
+            self.ip_choice = Some(hits.clone());
         }
         self.record(if hits.is_empty() {
             "未发现头显，可手动输入 IP。"
@@ -1433,6 +1447,7 @@ impl Desk {
         self.login_error = None;
         self.driver_check_failed = false;
         self.allow_saved_retry = false;
+        self.retrust = false;
         self.reenter_after_forget = false;
         self.verified = None;
         self.stored = self.preview.is_none()
@@ -1494,11 +1509,17 @@ impl Desk {
         self.reconnect = None;
         self.identity_changed();
         let Some(ip) = self.identity else {
+            self.allow_saved_retry = false;
+            self.retrust = false;
             self.record(headset::INVALID);
             self.note(headset::INVALID, AMBER);
             return;
         };
-        let allow_saved_retry = std::mem::take(&mut self.allow_saved_retry);
+        // Peeked, not taken: a confirmation dialog (uninstall etc.)
+        // re-enters start_inner afterwards and must still see the
+        // one explicit saved-login retry. Cleared when the login is
+        // actually built below.
+        let allow_saved_retry = self.allow_saved_retry;
         if self.login_error.is_some()
             && self.stored
             && self.password.is_empty()
@@ -1558,6 +1579,7 @@ impl Desk {
             }
             return;
         }
+        self.allow_saved_retry = false;
         let login = headset::Login {
             ip,
             pw: std::mem::take(&mut self.password),
@@ -1568,6 +1590,7 @@ impl Desk {
                 .as_ref()
                 .filter(|(addr, _)| *addr == ip)
                 .map(|(_, fp)| fp.clone()),
+            reconfirm_fingerprint: std::mem::take(&mut self.retrust),
         };
         let (tx, rx) = mpsc::channel();
         self.busy = Some(rx);
@@ -1864,8 +1887,9 @@ impl Desk {
         }
     }
     fn password_page(&mut self, ui: &mut e::Ui) {
-        // A saved fingerprint pin that no longer matches can only be cleared
-        // by deleting the saved credential; a new password alone cannot pass.
+        // While the saved fingerprint pin does not match, password entry
+        // is disabled: recovery re-fetches and re-confirms the
+        // fingerprint first (recovery_buttons below).
         let pin_blocked = self.login_error == Some(headset::TRUST) && self.stored;
         card(ui, |ui| {
             if self.login_error.is_some() {
@@ -1873,7 +1897,7 @@ impl Desk {
                 label(
                     ui,
                     if pin_blocked {
-                        "主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。"
+                        "主机 fingerprint 与保存记录不一致。请选择「重新获取 fingerprint」，确认显示的 fingerprint 是自己的头显后再继续。"
                     } else {
                         "保存的密码无法登录。可以用相同密码重试，或删除凭据并重新输入。"
                     },
@@ -2202,30 +2226,38 @@ impl Desk {
                         | ConnState::DriverFail
                 ))
     }
-    // Unified saved-login recovery: left retries with the same password,
-    // right deletes the saved credential and goes to re-entry. For a
-    // fingerprint mismatch the right button is the main path (green);
-    // for a login failure the left one is.
+    // Saved-login recovery, staged. A fingerprint mismatch offers only
+    // re-fetching the fingerprint: confirmation replaces the saved pin
+    // and continues to password authentication with the saved password.
+    // Only if that password is then rejected does the login-failure
+    // stage appear: left retries with the same password, right deletes
+    // the saved credential and goes to re-entry.
     fn recovery_buttons(
         &mut self,
         ui: &mut e::Ui,
         error: &'static str,
     ) -> Option<&'static str> {
         let mut action = None;
+        if error == headset::TRUST {
+            if button(ui, "重新获取 fingerprint", ui.available_width(), true) {
+                self.retrust = true;
+                self.allow_saved_retry = true;
+                self.save = true;
+                self.password_stage = false;
+                self.connect_error = false;
+                action = Some(self.pending.take().unwrap_or("query"));
+            }
+            return action;
+        }
         ui.horizontal(|ui| {
             let w = (ui.available_width() - GAP) / 2.;
-            if button(ui, "用相同密码重试", w, error == headset::AUTH) {
+            if button(ui, "用相同密码重试", w, true) {
                 self.allow_saved_retry = true;
                 self.password_stage = false;
                 self.connect_error = false;
                 action = Some(self.pending.take().unwrap_or("query"));
             }
-            let delete = if error == headset::TRUST {
-                button(ui, "删除凭据并重新输入", w, true)
-            } else {
-                button_danger(ui, "删除凭据并重新输入", w)
-            };
-            if delete {
+            if button_danger(ui, "删除凭据并重新输入", w) {
                 self.reenter_after_forget = true;
                 action = Some("forget");
             }
@@ -2274,7 +2306,7 @@ impl Desk {
             ConnState::Trust => (
                 AMBER,
                 "连接状态：未连接（fingerprint 不一致）",
-                tr("主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。")
+                tr("主机 fingerprint 与保存记录不一致。请选择「重新获取 fingerprint」，确认显示的 fingerprint 是自己的头显后再继续。")
                     .to_owned(),
             ),
             ConnState::DriverFail => (
@@ -2369,25 +2401,44 @@ impl Desk {
             self.discover();
         }
     }
-    // Candidate list: shown for several candidates (choosing one
-    // overwrites the input) or a single non-current candidate.
-    fn candidate_list(&mut self, ui: &mut e::Ui) {
-        let Some(hits) = &self.results else { return };
-        if hits.is_empty()
-            || !(hits.len() > 1 || self.identity.is_none() || !hits[0].1.current())
-        {
+    // Several detected candidates: a popup asks which address to use.
+    // Choosing one puts it in the input field; cancelling (button or
+    // Escape) leaves the field unchanged. Shown only when no other
+    // modal or operation is in the way, so dialogs never stack.
+    fn ip_choice_modal(&mut self, ctx: &e::Context) {
+        if self.busy.is_some() || self.confirm.is_some() || self.restart.is_some() {
             return;
         }
-        let hits = hits.clone();
+        let Some(hits) = self.ip_choice.clone() else {
+            return;
+        };
         let mut chosen = None;
-        let width = (ui.available_width() - GAP) / 2.;
-        for row in hits.chunks(2) {
-            ui.horizontal(|ui| {
-                for &(ip, source) in row {
+        let mut cancelled = ctx.input(|i| i.key_pressed(e::Key::Escape));
+        let id = e::Id::new("ip-choice");
+        e::Modal::new(id)
+            .area(e::Modal::default_area(id).fade_in(false))
+            .backdrop_color(C::from_black_alpha(184))
+            .frame(
+                e::Frame::new()
+                    .fill(C::from_rgb(19, 32, 47))
+                    .stroke(Stroke::new(1.0_f32, C::from_rgb(44, 74, 99)))
+                    .inner_margin(26)
+                    .corner_radius(16.),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(468.);
+                label_bold(ui, "请选择头显的 IP 地址", 19., TEXT);
+                label(
+                    ui,
+                    "多链路可能显示同一头显的多个地址。任选可用地址，首次登录请核对指纹。",
+                    13.5,
+                    MUTED,
+                );
+                for &(ip, source) in &hits {
                     let name = format!("{} ・ {}", ip, tr(source.label()));
                     if choice(
                         ui,
-                        vec2(width, ROW_HEIGHT),
+                        vec2(ui.available_width(), ROW_HEIGHT),
                         &name,
                         Some(ip) == self.identity,
                         false,
@@ -2397,11 +2448,16 @@ impl Desk {
                         chosen = Some(ip);
                     }
                 }
+                if button(ui, "取消", ui.available_width(), false) {
+                    cancelled = true;
+                }
             });
-        }
         if let Some(ip) = chosen {
+            self.ip_choice = None;
             self.address = ip.to_string();
             self.identity_changed();
+        } else if cancelled {
+            self.ip_choice = None;
         }
     }
     fn summary_card(&mut self, ui: &mut e::Ui, m: &Monitor) {
@@ -2509,7 +2565,6 @@ impl Desk {
                     self.detect_button(ui, width);
                 }
             });
-            self.candidate_list(ui);
             label(ui, "头显的 IP 地址", 12.5, MUTED);
             let width = ui.available_width();
             ui.add(
@@ -2597,7 +2652,7 @@ impl Desk {
         label(
             ui,
             if error == headset::TRUST {
-                "主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。"
+                "主机 fingerprint 与保存记录不一致。请选择「重新获取 fingerprint」，确认显示的 fingerprint 是自己的头显后再继续。"
             } else {
                 "保存的密码无法登录。可以用相同密码重试，或删除凭据并重新输入。"
             },
@@ -2685,7 +2740,6 @@ impl Desk {
                     .char_limit(15),
             );
             self.identity_changed();
-            self.candidate_list(ui);
             if show_recovery {
                 if let Some(a) = self.login_recovery(ui) {
                     action = Some(a);
@@ -3101,7 +3155,7 @@ impl eframe::App for Desk {
                     .stick_to_bottom(self.page == 2)
                     .show(ui, |ui| {
                         ui.add_enabled_ui(
-                            (self.busy.is_none() || self.page == 2) && self.confirm.is_none() && self.restart.is_none(),
+                            (self.busy.is_none() || self.page == 2) && self.confirm.is_none() && self.restart.is_none() && self.ip_choice.is_none(),
                             |ui| match self.page {
                                 0 => self.home(ui),
                                 1 => self.help(ui),
@@ -3248,6 +3302,7 @@ impl eframe::App for Desk {
                 }
             }
         }
+        self.ip_choice_modal(ctx);
         if let Some(path) = &self.preview {
             self.frames += 1;
             if self.frames == 5 {
@@ -3282,7 +3337,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
         || (preview.is_some()
             && args
                 .get(5)
-                .is_some_and(|x| matches!(x.as_str(), "results" | "update" | "checked")));
+                .is_some_and(|x| matches!(x.as_str(), "results" | "update" | "checked" | "ip-choice")));
     let demo = if preview.is_some() {
         args.get(5).map(|x| x.as_str()).unwrap_or("")
     } else {
@@ -3393,6 +3448,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                     env!("CARGO_PKG_VERSION")
                 )]),
                 scan: None,
+                ip_choice: None,
                 results: if demo_hits {
                     Some(vec![
                         (Ipv4Addr::new(192, 168, 1, 20), discovery::Source::Name),
@@ -3419,6 +3475,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 login_error: None,
                 driver_check_failed: false,
                 allow_saved_retry: false,
+                retrust: false,
                 reenter_after_forget: false,
                 verified: None,
                 password_hint: false,
@@ -3525,6 +3582,15 @@ pub fn open(args: &[String]) -> io::Result<()> {
                         }
                         _ => {}
                     }
+                }
+                "results" | "ip-choice" => {
+                    desk.monitor = Monitor {
+                        installed: true,
+                        ..Default::default()
+                    };
+                    desk.address = String::new();
+                    desk.identity = None;
+                    desk.ip_choice = desk.results.clone();
                 }
                 "detectfail" => {
                     desk.monitor = Monitor {

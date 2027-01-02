@@ -407,7 +407,6 @@ pub fn tr(s: &str) -> &str {
 "2.  在 SteamVR 仪表板的「简单设置」中，先记录张开状态，再记录握紧状态。"=>["2. In Quick setup on the SteamVR dashboard, record the open hand, then the grip.","2. SteamVRダッシュボードの「簡単設定」で、開いた状態を記録してから、握った状態を記録してください。"],
 "已注册"=>["Registered","登録済み"],
 "保存的密码可能已失效，请输入新密码，或删除保存的凭据。"=>["The saved password may no longer work. Enter a new password, or delete the saved login.","保存済みパスワードが使えなくなっている可能性があります。新しいパスワードを入力するか、保存情報を削除してください。"],
-"主机 fingerprint 与保存的记录不一致。请先删除保存的凭据，再重新连接并确认新的 fingerprint。"=>["The host fingerprint does not match the saved record. Delete the saved login first, then reconnect and verify the new fingerprint.","ホスト fingerprintが保存済みの記録と一致しません。先に保存情報を削除し、再接続して新しい fingerprintを確認してください。"],
 "输入新密码"=>["Enter a new password","新しいパスワードを入力"],
 "重新登录头显"=>["Sign in to the headset again","ヘッドセットへ再ログイン"],
 "尚未开始安装，现有设置未变更。"=>["Installation did not start. Existing settings are unchanged.","インストールは開始されていません。現在の設定は変更されていません。"],
@@ -519,7 +518,10 @@ pub fn tr(s: &str) -> &str {
 "未保存登录信息，无法自动连接。请重试并输入密码。"=>["No saved login, so automatic connection is unavailable. Retry and enter the password.", "保存済みログインがないため自動接続できません。再試行してパスワードを入力してください。"],
 "头显无法连接，且 PC 侧也未安装驱动。可以一并安装。"=>["Cannot connect to the headset, and the PC driver is not installed either. You can install both together.", "ヘッドセットに接続できず、PC側にもドライバーが入っていません。まとめてインストールできます。"],
 "保存的密码无法登录。可以用相同密码重试，或删除凭据并重新输入。"=>["The saved password could not sign in. Retry with the same password, or delete the saved login and re-enter it.", "保存済みパスワードでログインできませんでした。同じパスワードで再試行するか、資格情報を削除して再入力してください。"],
-"主机 fingerprint 与保存记录不一致。建议删除凭据并重新输入，再确认新的 fingerprint。"=>["The host fingerprint does not match the saved record. Delete the saved login and re-enter it, then verify the new fingerprint.", "ホスト fingerprintが保存済みの記録と一致しません。資格情報を削除して再入力し、新しい fingerprintを確認してください。"],
+"主机 fingerprint 与保存记录不一致。请选择「重新获取 fingerprint」，确认显示的 fingerprint 是自己的头显后再继续。"=>["The host fingerprint does not match the saved record. Choose \"Re-fetch fingerprint\" and continue only after confirming the fingerprint shown belongs to your headset.", "ホスト fingerprintが保存済みの記録と一致しません。「fingerprintを再取得」を選び、表示された fingerprintが自分のヘッドセットのものだと確認してから続けてください。"],
+"重新获取 fingerprint"=>["Re-fetch fingerprint", "fingerprintを再取得"],
+"fingerprint 与保存记录不一致，请核对头显的 SSH fingerprint。"=>["The fingerprint does not match the saved record. Check the headset SSH fingerprint.","fingerprintが保存済みの記録と一致しません。ヘッドセットのSSH fingerprintを確認してください。"],
+"请选择头显的 IP 地址"=>["Choose the headset IP address", "ヘッドセットのIPアドレスを選択"],
 "未确认"=>["Unconfirmed", "未確認"],
 _=>return s};
     both[lang - 1]

@@ -410,6 +410,10 @@ fn confirm(text: &str) -> bool {
 struct Host {
     ip: Ipv4Addr,
     pin: Option<String>,
+    // Staged fingerprint recovery: always ask, even though a saved pin
+    // (and possibly a known_hosts entry) disagrees with the presented
+    // key. Approval replaces the saved pin before password auth.
+    reconfirm: bool,
     fingerprint: Arc<OnceLock<String>>,
     rejected: Arc<OnceLock<bool>>,
 }
@@ -426,18 +430,31 @@ impl client::Handler for Host {
         #[cfg(test)]
         eprintln!("Checking server identity");
         let known = keys::check_known_hosts(&self.ip.to_string(), 22, key);
-        let trusted = match (&self.pin, known) {
-            (_, Err(_)) => false,
-            (Some(pin), _) => pin == &fp,
-            (None, Ok(true)) => true,
-            (None, Ok(false)) => confirm(&format!(
+        // The confirmation dialog is the same as on first connection
+        // (fingerprint shown, No is the default button); only the
+        // heading differs when a saved pin no longer matches.
+        let ask = |heading: &str| {
+            confirm(&format!(
                 "{}\n\n{}@{}\n{}\n\n{}",
-                tr("首次连接，请核对头显的 SSH 指纹。"),
+                tr(heading),
                 USER,
                 self.ip,
                 fp,
                 tr("仅在确认是自己的头显后继续。")
-            )),
+            ))
+        };
+        let trusted = if self.reconfirm {
+            ask("fingerprint 与保存记录不一致，请核对头显的 SSH fingerprint。")
+        } else {
+            match (&self.pin, known) {
+                // A user-confirmed pin wins over known_hosts: after a
+                // staged re-confirmation the two stores can disagree,
+                // and the pin is the record the user just approved.
+                (Some(pin), _) => pin == &fp,
+                (None, Ok(true)) => true,
+                (None, Ok(false)) => ask("首次连接，请核对头显的 SSH 指纹。"),
+                (None, Err(_)) => false,
+            }
         };
         if trusted {
             let _ = self.fingerprint.set(fp);
@@ -467,6 +484,7 @@ impl Connection {
         let handler = Host {
             ip,
             pin,
+            reconfirm: false,
             fingerprint: fingerprint.clone(),
             rejected: rejected.clone(),
         };
@@ -521,10 +539,10 @@ impl Connection {
     }
     // Connect only far enough to verify the host fingerprint. No password
     // is sent; the UI asks for it afterwards when none is saved.
-    async fn probe(ip: Ipv4Addr, pin: Option<String>) -> Result<String> {
+    async fn probe(ip: Ipv4Addr, pin: Option<String>, reconfirm: bool) -> Result<String> {
         let fingerprint = Arc::new(OnceLock::new());
         let rejected = Arc::new(OnceLock::new());
-        let handler = Host { ip, pin, fingerprint: fingerprint.clone(), rejected: rejected.clone() };
+        let handler = Host { ip, pin, reconfirm, fingerprint: fingerprint.clone(), rejected: rejected.clone() };
         let socket = tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect((ip, 22)))
             .await.map_err(|_| CONNECT)?.map_err(|_| CONNECT)?;
         let _ = socket.set_nodelay(true);
@@ -675,6 +693,8 @@ fn valid_version(v: &serde_json::Value) -> Option<&str> {
             dotted(base) && (serial.is_empty() || numeric_part(serial))
         })
         || n.split_once("-pre-")
+            .is_some_and(|(base, serial)| dotted(base) && numeric_part(serial))
+        || n.split_once("-fork")
             .is_some_and(|(base, serial)| dotted(base) && numeric_part(serial)))
     .then_some(n)
 }
@@ -820,6 +840,11 @@ pub struct Login {
     // Fingerprint verified by an earlier probe in this session. When set it
     // pins the login, so first-connection confirmation happens only once.
     pub verified_fingerprint: Option<String>,
+    // Staged fingerprint recovery: re-fetch the host fingerprint, ask
+    // for confirmation, replace the saved pin, then continue to
+    // password authentication with the saved password. If that
+    // password is rejected the caller surfaces the login-failure stage.
+    pub reconfirm_fingerprint: bool,
 }
 pub fn run(action: &str, login: Login, tx: &Sender<Event>) -> Result<&'static str> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -864,21 +889,42 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     // saved credential was forgotten), so a stale verified value can never
     // override the stored record or block re-confirmation after a host
     // key change.
-    let pin = saved
+    let mut pin = saved
         .as_ref()
         .map(|v| v.fingerprint.clone())
         .or_else(|| login.verified_fingerprint.clone());
-    if action == "probe" {
+    let mut stepped = false;
+    if login.reconfirm_fingerprint {
+        // Stage 1 of fingerprint recovery: fetch the presented
+        // fingerprint and confirm it in the same dialog as a first
+        // connection. On approval the saved pin is replaced before
+        // any password is sent, so a rejected password lands in the
+        // login-failure stage instead of looping back here. Declining
+        // returns TRUST and leaves the saved pin untouched.
         step(tx, "正在连接头显并校验指纹…");
-        let verified = Connection::probe(ip, pin).await?;
+        stepped = true;
+        let verified = Connection::probe(ip, None, true).await?;
+        if let Some(entry) = &saved {
+            credentials::save(&name, USER, &verified, &entry.password).map_err(|_| VAULT)?;
+        }
+        pin = Some(verified.clone());
         let _ = tx.send(Event::Fingerprint(verified));
+    }
+    if action == "probe" {
+        if !stepped {
+            step(tx, "正在连接头显并校验指纹…");
+            let verified = Connection::probe(ip, pin, false).await?;
+            let _ = tx.send(Event::Fingerprint(verified));
+        }
         return Ok("已连接头显。");
     }
     let typed = !login.pw.is_empty();
     if !typed && login.use_saved {
         login.pw = saved.ok_or("请输入头显 SSH 密码。")?.password;
     }
-    step(tx, "正在连接头显并校验指纹…");
+    if !stepped {
+        step(tx, "正在连接头显并校验指纹…");
+    }
     let connection = Connection::login(ip, pin, &login.pw, tx).await?;
     let _ = tx.send(Event::Fingerprint(connection.fingerprint.clone()));
     let installing = matches!(action, "install" | "frame_install");
@@ -1305,8 +1351,11 @@ mod tests {
     }
     #[test]
     fn valid_versions() {
-        for s in [env!("CARGO_PKG_VERSION"), "0.5.3", "unknown", "none"] {
+        for s in [env!("CARGO_PKG_VERSION"), "0.5.3", "unknown", "none", "1.1.3-fork1", "1.1.4-fork12"] {
             assert_eq!(valid_version(&serde_json::json!({"version":s})), Some(s));
+        }
+        for s in ["1.1.3-fork", "1.1.3-forkx", "1.1.3-fork1x"] {
+            assert_eq!(valid_version(&serde_json::json!({"version":s})), None);
         }
     }
     #[test]
@@ -1327,6 +1376,7 @@ mod tests {
                 save: false,
                 use_saved: false,
                 verified_fingerprint: None,
+                reconfirm_fingerprint: false,
             },
             &tx,
         );
